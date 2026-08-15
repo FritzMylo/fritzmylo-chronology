@@ -305,7 +305,8 @@ function parseInterval(dateText) {
   if (!match) return null;
   const start = Number(match[1]);
   const end = match[2] === undefined ? start : Number(match[2]);
-  return { start, end };
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+  return { start: Math.min(start, end), end: Math.max(start, end) };
 }
 
 function relationLabel(type) {
@@ -1130,6 +1131,8 @@ class ChronologyEditorView extends ItemView {
         top: previousViewport.scrollTop
       };
     }
+    const prevGrid = content.querySelector(".chronology-grid-scroll");
+    if (prevGrid) this.tableScroll = prevGrid.scrollTop;
     content.empty();
     content.addClass("chronology-editor-view");
 
@@ -1361,6 +1364,14 @@ class ChronologyEditorView extends ItemView {
       const depth = this.tableStructureOrder ? ancestorsOf(this.state, id).length : 0;
       const hasChildren = this.tableStructureOrder && this.state.order.some((cid) => this.state.events[cid].parentId === id);
       this.renderEventRow(tbody, event, { depth, hasChildren, collapsed: collapsedSet.has(id) });
+    }
+
+    if (this.tableScroll) {
+      const savedScroll = this.tableScroll;
+      requestAnimationFrame(() => {
+        const grid = this.contentEl.querySelector(".chronology-grid-scroll");
+        if (grid) grid.scrollTop = savedScroll;
+      });
     }
   }
 
@@ -1957,6 +1968,9 @@ class ChronologyEditorView extends ItemView {
         if (pointerEvent.button !== 0 || this.graphAction) return;
         pointerEvent.stopPropagation();
         dragPointer = pointerEvent.pointerId;
+        this.graphInteracting = true;
+        if (this.graphInfoShowTimeout) { clearTimeout(this.graphInfoShowTimeout); this.graphInfoShowTimeout = null; }
+        if (this.graphInfoPanel) this.graphInfoPanel.removeClass("is-visible");
         dragStartX = pointerEvent.clientX;
         dragStartY = pointerEvent.clientY;
         dragged = false;
@@ -2014,6 +2028,7 @@ class ChronologyEditorView extends ItemView {
         }
         if (group.hasPointerCapture(dragPointer)) group.releasePointerCapture(dragPointer);
         dragPointer = null;
+        this.graphInteracting = false;
         this.reheatGraphSimulation();
       };
       group.addEventListener("pointerup", stopNodeDrag);
@@ -2047,6 +2062,7 @@ class ChronologyEditorView extends ItemView {
         }
         group.classList.add("is-hovered");
         if (this.graphInfoShowTimeout) { clearTimeout(this.graphInfoShowTimeout); this.graphInfoShowTimeout = null; }
+        if (!this.graphInteracting) {
         this.graphInfoShowTimeout = setTimeout(() => {
         const panel = this.graphInfoPanel;
         if (panel) {
@@ -2078,6 +2094,7 @@ class ChronologyEditorView extends ItemView {
           }
         }
         }, 280);
+        }
       });
       group.addEventListener("mouseleave", () => {
         if (this.graphInfoShowTimeout) { clearTimeout(this.graphInfoShowTimeout); this.graphInfoShowTimeout = null; }
