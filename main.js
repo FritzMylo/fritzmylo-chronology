@@ -13,7 +13,6 @@ const {
 } = require("obsidian");
 
 const VIEW_TYPE = "fritzmylo-chronology-editor";
-const OLD_VIEW_TYPE = "erida-chronology-editor";
 const DEFAULT_SETTINGS = {
   sourceFilePath: "",
   graphNodeStyle: "dot",
@@ -1064,7 +1063,7 @@ class ChronologyEditorView extends ItemView {
         this.renderError(`В файле не найдена таблица с колонками ${c.date}, ${c.region}, ${c.event}, ${c.description}. Имена колонок настраиваются в параметрах плагина.`);
         return;
       }
-      const legacy = this.plugin.readLegacyState(this.sourcePath);
+      const legacy = null;
       const result = reconcile(legacy || { sourcePath: this.sourcePath }, parsed.events);
       this.state = result.state;
       this.state.importedFrom = this.sourcePath;
@@ -2975,7 +2974,6 @@ module.exports = class EridaChronologyEditorPlugin extends Plugin {
     this.store = { version: 3, chronologies: {}, ...data };
     this.settings = { ...DEFAULT_SETTINGS, ...(this.store.settings || {}) };
     this.registerView(VIEW_TYPE, (leaf) => new ChronologyEditorView(leaf, this));
-    this.app.workspace.detachLeavesOfType(OLD_VIEW_TYPE);
 
     this.addSettingTab(new ChronologySettingsTab(this.app, this));
     this.addRibbonIcon("table-properties", "Открыть редактор хронологии", () => this.openEditor());
@@ -3052,10 +3050,6 @@ module.exports = class EridaChronologyEditorPlugin extends Plugin {
       new Notice(`Не удалось прочитать ${path}. Markdown не импортирован повторно.`);
       throw error;
     }
-  }
-
-  readLegacyState(path) {
-    return this.store.chronologies[path] || null;
   }
 
   async writeState(path, state) {
