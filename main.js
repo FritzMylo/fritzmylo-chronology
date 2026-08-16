@@ -309,6 +309,57 @@ function parseInterval(dateText) {
   return { start: Math.min(start, end), end: Math.max(start, end) };
 }
 
+function formatYear(year, calendars, activeId) {
+  if (!calendars || !activeId) return String(year);
+  const cal = calendars.find((c) => c.id === activeId);
+  if (!cal) return String(year);
+  const fwd = (cal.forwardEras || []).slice().sort((a, b) => b.startYear - a.startYear);
+  for (const era of fwd) {
+    if (year >= era.startYear) {
+      const ey = year - era.startYear + (cal.zeroYear ? 0 : 1);
+      return `${ey} ${era.suffix}`;
+    }
+  }
+  if (cal.backwardEra && fwd.length > 0) {
+    const pivot = Math.min(...fwd.map((e) => e.startYear));
+    const ey = cal.zeroYear ? pivot - year - 1 : pivot - year;
+    return `${ey} ${cal.backwardEra.suffix}`;
+  }
+  return String(year);
+}
+
+function parseCalendarDate(input, calendars, activeId) {
+  const trimmed = String(input || "").trim();
+  if (calendars && activeId) {
+    const cal = calendars.find((c) => c.id === activeId);
+    if (cal) {
+      const fwd = cal.forwardEras || [];
+      for (const era of fwd) {
+        if (era.suffix && trimmed.endsWith(era.suffix.trim())) {
+          const num = parseInt(trimmed, 10);
+          if (Number.isFinite(num)) return era.startYear + num - (cal.zeroYear ? 0 : 1);
+        }
+      }
+      if (cal.backwardEra && cal.backwardEra.suffix && trimmed.endsWith(cal.backwardEra.suffix.trim())) {
+        const num = parseInt(trimmed, 10);
+        const pivot = fwd.length > 0 ? Math.min(...fwd.map((e) => e.startYear)) : 0;
+        if (Number.isFinite(num)) return cal.zeroYear ? pivot - num - 1 : pivot - num;
+      }
+    }
+  }
+  const match = trimmed.match(/^(-?\d+)/);
+  return match ? parseInt(match[1], 10) : null;
+}
+
+function formatDateDisplay(dateStr, calendars, activeId) {
+  const interval = parseInterval(dateStr);
+  if (!interval) return dateStr;
+  const start = formatYear(interval.start, calendars, activeId);
+  if (interval.start === interval.end) return start;
+  const end = formatYear(interval.end, calendars, activeId);
+  return `${start} \u2013 ${end}`;
+}
+
 function relationLabel(type) {
   if (type === "leads") return "ведёт к";
   return "пересматривать вместе";
@@ -1212,6 +1263,22 @@ class ChronologyEditorView extends ItemView {
       }, this.tableStructureOrder ? "is-active" : "");
       orderButton.setAttr("aria-pressed", String(!!this.tableStructureOrder));
     }
+    const cals = this.state.calendars || [];
+    if (cals.length > 0) {
+      const calSelect = right.createEl("select", { cls: "chronology-calendar-select" });
+      calSelect.createEl("option", { text: "Абсолютные даты", value: "" });
+      for (const cal of cals) calSelect.createEl("option", { text: cal.name, value: cal.id });
+      calSelect.value = this.state.activeCalendar || "";
+      calSelect.addEventListener("change", () => {
+        this.state.activeCalendar = calSelect.value || null;
+        this.plugin.writeState(this.sourcePath, this.state);
+        this.render();
+      });
+    }
+    this.makeButton(right, "calendar", "Календари", () => {
+      new CalendarEditorModal(this.app, this.state, this.plugin, this.sourcePath, () => this.render()).open();
+    });
+
     const warningsWrap = right.createDiv({ cls: "chronology-warnings-wrap" });
     const warningCount = Object.values(this.state.warnings).reduce((sum, items) => sum + items.length, 0);
     const warningsBtn = this.makeButton(warningsWrap, "triangle-alert", `Проверки: ${warningCount}`, () => {
@@ -1603,7 +1670,133 @@ class ChronologyEditorView extends ItemView {
       return input;
     };
 
-    field("Дата", "date");
+    const dateWrap = panel.createDiv({ cls: "chronology-editor-field" });
+    dateWrap.createEl("label", { text: "Дата" });
+    const cals = this.state.calendars || [];
+    const activeCal = cals.find((c) => c.id === this.state.activeCalendar);
+    const interval = parseInterval(event.date);
+    let panelRangeMode = interval && interval.start !== interval.end;
+
+    const panelGetEraInfo = (absYear) => {
+      if (!activeCal) return { eraYear: String(absYear), eraKey: "", suffix: "" };
+      const fwd = (activeCal.forwardEras || []).slice().sort((a, b) => b.startYear - a.startYear);
+      for (const era of fwd) {
+        if (absYear >= era.startYear) {
+          return { eraYear: String(absYear - era.startYear + (activeCal.zeroYear ? 0 : 1)), eraKey: `fwd-${(activeCal.forwardEras || []).indexOf(era)}`, suffix: era.suffix };
+        }
+      }
+      if (activeCal.backwardEra && fwd.length > 0) {
+        const pivot = Math.min(...fwd.map((e) => e.startYear));
+        return { eraYear: String(activeCal.zeroYear ? pivot - absYear - 1 : pivot - absYear), eraKey: "back", suffix: activeCal.backwardEra.suffix };
+      }
+      return { eraYear: String(absYear), eraKey: "", suffix: "" };
+    };
+    const panelToAbsolute = (num, eraKey) => {
+      if (!activeCal || !eraKey) return num;
+      if (eraKey === "back" && activeCal.backwardEra) {
+        const pivot = Math.min(...(activeCal.forwardEras || []).map((e) => e.startYear));
+        return activeCal.zeroYear ? pivot - num - 1 : pivot - num;
+      }
+      const match = eraKey.match(/^fwd-(\d+)$/);
+      if (match) {
+        const era = (activeCal.forwardEras || [])[parseInt(match[1], 10)];
+        if (era) return era.startYear + num - (activeCal.zeroYear ? 0 : 1);
+      }
+      return num;
+    };
+
+    const panelBuildRow = (container, absYear, label) => {
+      const row = container.createDiv({ cls: "chronology-editor-date-row" });
+      const badge = row.createEl("span", { cls: "chronology-date-mode-badge", text: label || "•" });
+      badge.addEventListener("click", () => {
+        panelRangeMode = !panelRangeMode;
+        if (!panelRangeMode) {
+          const abs = parseInterval(event.date);
+          if (abs) event.date = String(abs.start);
+          this.setDirty(true);
+        }
+        panelRebuild();
+      });
+      const info = panelGetEraInfo(absYear);
+      const currentKey = { value: info.eraKey };
+      const numInput = row.createEl("input", { type: "text", cls: "chronology-cell-input chronology-editor-panel-input" });
+      numInput.value = info.eraYear;
+      numInput.style.flex = "1";
+      if (activeCal) {
+        const eraContainer = row.createDiv({ cls: "chronology-date-era-panel" });
+        const eraLabel = eraContainer.createEl("span", { cls: "chronology-date-era-panel-label", text: info.suffix || "" });
+        const eraDropdown = eraContainer.createDiv({ cls: "chronology-date-era-dropdown" });
+        eraLabel.addEventListener("click", () => {
+          eraDropdown.empty();
+          const makeItem = (text, key) => {
+            const item = eraDropdown.createDiv({ cls: "chronology-date-era-item" });
+            if (currentKey.value === key) item.addClass("is-active");
+            item.textContent = text;
+            item.addEventListener("click", (me) => {
+              me.stopPropagation();
+              currentKey.value = key;
+              eraLabel.textContent = text;
+              eraDropdown.removeClass("is-open");
+              panelSave();
+            });
+          };
+          if (activeCal.backwardEra) makeItem(activeCal.backwardEra.suffix, "back");
+          for (let ei = 0; ei < (activeCal.forwardEras || []).length; ei += 1) {
+            makeItem(activeCal.forwardEras[ei].suffix, `fwd-${ei}`);
+          }
+          eraDropdown.toggleClass("is-open", !eraDropdown.hasClass("is-open"));
+        });
+      }
+      return { numInput, getAbsolute: () => {
+        const num = parseInt(numInput.value, 10);
+        return Number.isFinite(num) ? panelToAbsolute(num, currentKey.value) : null;
+      }};
+    };
+
+    let panelStartRow = null;
+    let panelEndRow = null;
+    const panelSave = () => {
+      if (!panelStartRow) return;
+      const raw = panelStartRow.numInput.value.trim();
+      if (!panelRangeMode && raw.match(/^\d+\s*[-\u2013\u2014]\s*\d+$/)) {
+        const parts = raw.split(/[-\u2013\u2014]/).map((p) => parseInt(p.trim(), 10));
+        if (parts.length === 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1])) {
+          event.date = `${Math.min(parts[0], parts[1])}-${Math.max(parts[0], parts[1])}`;
+          panelRangeMode = true;
+          this.setDirty(true);
+          panelRebuild();
+          return;
+        }
+      }
+      const s = panelStartRow.getAbsolute();
+      if (s === null) return;
+      if (panelRangeMode && panelEndRow) {
+        const e = panelEndRow.getAbsolute();
+        if (e !== null && e !== s) event.date = `${Math.min(s, e)}-${Math.max(s, e)}`;
+        else event.date = String(s);
+      } else {
+        event.date = String(s);
+      }
+      this.setDirty(true);
+    };
+
+    const dateContainer = dateWrap.createDiv();
+    const panelRebuild = () => {
+      dateContainer.empty();
+      const ci = parseInterval(event.date);
+      const sa = ci ? ci.start : 0;
+      const ea = ci ? ci.end : sa;
+      panelStartRow = panelBuildRow(dateContainer, sa, panelRangeMode ? "от" : "");
+      panelStartRow.numInput.addEventListener("blur", panelSave);
+      if (panelRangeMode) {
+        panelEndRow = panelBuildRow(dateContainer, ea, "до");
+        panelEndRow.numInput.addEventListener("blur", panelSave);
+      } else {
+        panelEndRow = null;
+      }
+    };
+    panelRebuild();
+
     field("Регион", "region");
     field("Название", "title", true);
     field("Описание", "description", true);
@@ -1939,7 +2132,7 @@ class ChronologyEditorView extends ItemView {
       if (nodeStyle === "rect") {
         group.appendChild(svgElement("rect", { x: -85, y: -23, width: 170, height: 46, rx: 5, ry: 5 }));
         const dateText = svgElement("text", { x: -75, y: -6, class: "chronology-node-date" });
-        dateText.textContent = event.date;
+        dateText.textContent = formatDateDisplay(event.date, this.state.calendars, this.state.activeCalendar);
         group.appendChild(dateText);
         const titleText = svgElement("text", { x: -75, y: 12, class: "chronology-node-title" });
         titleText.textContent = event.title.length > 20 ? event.title.slice(0, 18) + "…" : event.title;
@@ -2075,7 +2268,7 @@ class ChronologyEditorView extends ItemView {
           if (py < 0) py = 4;
           panel.style.left = px + "px";
           panel.style.top = py + "px";
-          panel.createEl("div", { cls: "chronology-info-date", text: event.date });
+          panel.createEl("div", { cls: "chronology-info-date", text: formatDateDisplay(event.date, this.state.calendars, this.state.activeCalendar) });
           panel.createEl("div", { cls: "chronology-info-title", text: event.title });
           if (event.region) panel.createEl("div", { cls: "chronology-info-region", text: event.region });
           if (event.description) panel.createEl("div", { cls: "chronology-info-desc", text: editorText(event.description) });
@@ -2139,7 +2332,7 @@ class ChronologyEditorView extends ItemView {
           const x = ((year - yearL) / vis) * vw;
           axisSvg.appendChild(svgElement("line", { x1: x, y1: 15, x2: x, y2: 25, class: "chronology-time-axis" }));
           const label = svgElement("text", { x, y: 36, class: "chronology-time-label", "text-anchor": "middle" });
-          label.textContent = String(Math.round(year));
+          label.textContent = formatYear(Math.round(year), this.state.calendars, this.state.activeCalendar);
           axisSvg.appendChild(label);
         }
         axisBar.appendChild(axisSvg);
@@ -2552,11 +2745,11 @@ class ChronologyEditorView extends ItemView {
     }
     this.renderDragHandle(structureCell, row, event);
     if (this.tableStructureOrder) this.renderStructureMarker(structureCell, event, selectedFamily);
-    const dateCell = row.createEl("td");
+    const dateCell = row.createEl("td", { cls: "chronology-date-td" });
     const regionCell = row.createEl("td");
     const titleCell = row.createEl("td");
     const descriptionCell = row.createEl("td");
-    this.makeInput(dateCell, event, "date", false);
+    this.makeDateInput(dateCell, event);
     this.makeInput(regionCell, event, "region", true, false, "chronology-region-datalist");
     this.makeInput(titleCell, event, "title", true);
     this.makeInput(descriptionCell, event, "description", true, true);
@@ -2658,6 +2851,152 @@ class ChronologyEditorView extends ItemView {
     }
   }
 
+  makeDateInput(cell, event) {
+    const cals = this.state.calendars || [];
+    const activeId = this.state.activeCalendar;
+    const activeCal = cals.find((c) => c.id === activeId);
+
+    const getEraInfo = (absYear) => {
+      if (!activeCal) return { eraYear: String(absYear), eraKey: "", suffix: "" };
+      const fwd = (activeCal.forwardEras || []).slice().sort((a, b) => b.startYear - a.startYear);
+      for (let i = 0; i < fwd.length; i += 1) {
+        if (absYear >= fwd[i].startYear) {
+          const ey = absYear - fwd[i].startYear + (activeCal.zeroYear ? 0 : 1);
+          return { eraYear: String(ey), eraKey: `fwd-${(activeCal.forwardEras || []).indexOf(fwd[i])}`, suffix: fwd[i].suffix };
+        }
+      }
+      if (activeCal.backwardEra && fwd.length > 0) {
+        const pivot = Math.min(...fwd.map((e) => e.startYear));
+        const ey = activeCal.zeroYear ? pivot - absYear - 1 : pivot - absYear;
+        return { eraYear: String(ey), eraKey: "back", suffix: activeCal.backwardEra.suffix };
+      }
+      return { eraYear: String(absYear), eraKey: "", suffix: "" };
+    };
+
+    const toAbsolute = (num, eraKey) => {
+      if (!activeCal || !eraKey) return num;
+      if (eraKey === "back" && activeCal.backwardEra) {
+        const pivot = Math.min(...(activeCal.forwardEras || []).map((e) => e.startYear));
+        return activeCal.zeroYear ? pivot - num - 1 : pivot - num;
+      }
+      const match = eraKey.match(/^fwd-(\d+)$/);
+      if (match) {
+        const era = (activeCal.forwardEras || [])[parseInt(match[1], 10)];
+        if (era) return era.startYear + num - (activeCal.zeroYear ? 0 : 1);
+      }
+      return num;
+    };
+
+    const interval = parseInterval(event.date);
+    const isRange = interval && interval.start !== interval.end;
+    let rangeMode = isRange;
+
+    const buildRow = (absYear, labelText) => {
+      const row = cell.createDiv({ cls: "chronology-date-row" });
+      const modeBadge = document.createElement("input");
+      modeBadge.type = "text";
+      modeBadge.className = "chronology-date-mode-btn";
+      modeBadge.readOnly = true;
+      modeBadge.value = labelText || "•";
+      modeBadge.setAttribute("title", "Клик = переключить точная/период");
+      modeBadge.addEventListener("click", (e) => {
+        e.stopImmediatePropagation();
+        rangeMode = !rangeMode;
+        if (!rangeMode) {
+          const abs = parseInterval(event.date);
+          if (abs) event.date = String(abs.start);
+          this.setDirty(true);
+        }
+        rebuild();
+      });
+      row.appendChild(modeBadge);
+      const info = getEraInfo(absYear);
+      const currentKey = { value: info.eraKey };
+      const numInput = row.createEl("input", { type: "text", cls: "chronology-date-number" });
+      numInput.value = info.eraYear;
+      numInput.addEventListener("keydown", (ke) => { if (ke.key === "Enter") { ke.preventDefault(); numInput.blur(); } });
+      if (activeCal) {
+        const eraInput = row.createEl("input", { type: "text", cls: "chronology-date-era-input" });
+        eraInput.readOnly = true;
+        eraInput.value = info.suffix || "";
+        const eraDropdown = cell.createDiv({ cls: "chronology-date-era-dropdown" });
+        eraInput.addEventListener("click", (e) => {
+          e.stopImmediatePropagation();
+          eraDropdown.empty();
+          const makeItem = (text, key) => {
+            const item = eraDropdown.createDiv({ cls: "chronology-date-era-item" });
+            if (currentKey.value === key) item.addClass("is-active");
+            item.textContent = text;
+            item.addEventListener("click", (me) => {
+              me.stopImmediatePropagation();
+              currentKey.value = key;
+              eraInput.value = text;
+              eraDropdown.removeClass("is-open");
+              saveAll();
+            });
+          };
+          if (activeCal.backwardEra) makeItem(activeCal.backwardEra.suffix, "back");
+          for (let ei = 0; ei < (activeCal.forwardEras || []).length; ei += 1) {
+            makeItem(activeCal.forwardEras[ei].suffix, `fwd-${ei}`);
+          }
+          eraDropdown.toggleClass("is-open", !eraDropdown.hasClass("is-open"));
+        });
+      }
+      return { numInput, getAbsolute: () => {
+        const num = parseInt(numInput.value, 10);
+        return Number.isFinite(num) ? toAbsolute(num, currentKey.value) : null;
+      }};
+    };
+
+    let startRow = null;
+    let endRow = null;
+
+    const saveAll = () => {
+      if (!startRow) return;
+      const raw = startRow.numInput.value.trim();
+      if (!rangeMode && raw.match(/^\d+\s*[-\u2013\u2014]\s*\d+$/)) {
+        const parts = raw.split(/[-\u2013\u2014]/).map((p) => parseInt(p.trim(), 10));
+        if (parts.length === 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1])) {
+          event.date = `${Math.min(parts[0], parts[1])}-${Math.max(parts[0], parts[1])}`;
+          rangeMode = true;
+          this.setDirty(true);
+          rebuild();
+          return;
+        }
+      }
+      const s = startRow.getAbsolute();
+      if (s === null) return;
+      if (rangeMode && endRow) {
+        const e = endRow.getAbsolute();
+        if (e !== null && e !== s) {
+          event.date = `${Math.min(s, e)}-${Math.max(s, e)}`;
+        } else {
+          event.date = String(s);
+        }
+      } else {
+        event.date = String(s);
+      }
+      this.setDirty(true);
+    };
+
+    const rebuild = () => {
+      cell.empty();
+      const currentInterval = parseInterval(event.date);
+      const startAbs = currentInterval ? currentInterval.start : 0;
+      const endAbs = currentInterval ? currentInterval.end : startAbs;
+      startRow = buildRow(startAbs, rangeMode ? "от" : "");
+      startRow.numInput.addEventListener("blur", saveAll);
+
+      if (rangeMode) {
+        endRow = buildRow(endAbs, "до");
+        endRow.numInput.addEventListener("blur", saveAll);
+      } else {
+        endRow = null;
+      }
+    };
+    rebuild();
+  }
+  
   makeInput(cell, event, field, multiline, description = false, datalistId = null) {
     const element = multiline
       ? cell.createEl("textarea", { cls: description ? "chronology-cell-input chronology-description-input" : "chronology-cell-input" })
@@ -3344,6 +3683,113 @@ class RegionGraphModal extends Modal {
       this.close();
       this.onSave();
     });
+  }
+  onClose() { this.contentEl.empty(); }
+}
+
+class CalendarEditorModal extends Modal {
+  constructor(app, state, plugin, sourcePath, onSave) {
+    super(app);
+    this.state = state;
+    this.plugin = plugin;
+    this.sourcePath = sourcePath;
+    this.onSave = onSave;
+  }
+  onOpen() {
+    if (!this.state.calendars) this.state.calendars = [];
+    this.contentEl.createEl("h3", { text: "Календари" });
+    this.listEl = this.contentEl.createDiv();
+    this.renderList();
+    const actions = this.contentEl.createDiv({ cls: "chronology-modal-actions" });
+    actions.createEl("button", { text: "+ Календарь", cls: "chronology-button" }).addEventListener("click", () => {
+      this.state.calendars.push({
+        id: "cal-" + Date.now(),
+        name: "Новый календарь",
+        zeroYear: false,
+        backwardEra: null,
+        forwardEras: [{ name: "Новая эра", suffix: "н.э.", startYear: 1 }]
+      });
+      this.renderList();
+    });
+    actions.createEl("button", { text: "Сохранить", cls: "chronology-button" }).addEventListener("click", () => {
+      this.plugin.writeState(this.sourcePath, this.state);
+      this.close();
+      this.onSave();
+    });
+  }
+  renderList() {
+    this.listEl.empty();
+    for (const cal of this.state.calendars) {
+      const card = this.listEl.createDiv({ cls: "chronology-calendar-card" });
+      const head = card.createDiv({ cls: "chronology-calendar-card-head" });
+      const nameInput = head.createEl("input", { type: "text", cls: "chronology-cell-input", value: cal.name });
+      nameInput.style.fontWeight = "bold";
+      nameInput.style.flex = "1";
+      nameInput.addEventListener("input", () => { cal.name = nameInput.value; });
+      const removeBtn = head.createEl("button", { text: "×", cls: "chronology-editor-remove" });
+      removeBtn.addEventListener("click", () => {
+        this.state.calendars = this.state.calendars.filter((c) => c.id !== cal.id);
+        if (this.state.activeCalendar === cal.id) this.state.activeCalendar = null;
+        this.renderList();
+      });
+
+      const zeroRow = card.createDiv({ cls: "chronology-calendar-option" });
+      const zeroCb = zeroRow.createEl("input", { type: "checkbox" });
+      zeroCb.checked = !!cal.zeroYear;
+      zeroCb.addEventListener("change", () => { cal.zeroYear = zeroCb.checked; });
+      zeroRow.createEl("label", { text: "Эры начинаются с нулевого года" });
+
+      card.createEl("div", { text: "Обратная эра (необязательно)", cls: "chronology-calendar-section-label" });
+      if (cal.backwardEra) {
+        const bRow = card.createDiv({ cls: "chronology-calendar-era-row" });
+        const bName = bRow.createEl("input", { type: "text", cls: "chronology-cell-input", value: cal.backwardEra.name || "" });
+        bName.placeholder = "Название";
+        bName.addEventListener("input", () => { cal.backwardEra.name = bName.value; });
+        const bSuf = bRow.createEl("input", { type: "text", cls: "chronology-cell-input", value: cal.backwardEra.suffix || "" });
+        bSuf.placeholder = "Суффикс";
+        bSuf.style.width = "80px";
+        bSuf.addEventListener("input", () => { cal.backwardEra.suffix = bSuf.value; });
+        bRow.createEl("button", { text: "×", cls: "chronology-editor-remove" }).addEventListener("click", () => {
+          cal.backwardEra = null;
+          this.renderList();
+        });
+      } else {
+        card.createEl("button", { text: "+ Обратная эра", cls: "chronology-button" }).addEventListener("click", () => {
+          cal.backwardEra = { name: "До эпохи", suffix: "до э." };
+          this.renderList();
+        });
+      }
+
+      card.createEl("div", { text: "Прямые эры", cls: "chronology-calendar-section-label" });
+      for (let ei = 0; ei < (cal.forwardEras || []).length; ei += 1) {
+        const era = cal.forwardEras[ei];
+        const eRow = card.createDiv({ cls: "chronology-calendar-era-row" });
+        const eName = eRow.createEl("input", { type: "text", cls: "chronology-cell-input", value: era.name || "" });
+        eName.placeholder = "Название";
+        eName.addEventListener("input", () => { era.name = eName.value; });
+        const eSuf = eRow.createEl("input", { type: "text", cls: "chronology-cell-input", value: era.suffix || "" });
+        eSuf.placeholder = "Суффикс";
+        eSuf.style.width = "80px";
+        eSuf.addEventListener("input", () => { era.suffix = eSuf.value; });
+        const eStart = eRow.createEl("input", { type: "number", cls: "chronology-cell-input", value: String(era.startYear || 0) });
+        eStart.placeholder = "Начало";
+        eStart.style.width = "80px";
+        eStart.addEventListener("input", () => { era.startYear = parseInt(eStart.value, 10) || 0; });
+        eRow.createEl("button", { text: "×", cls: "chronology-editor-remove" }).addEventListener("click", () => {
+          cal.forwardEras.splice(ei, 1);
+          this.renderList();
+        });
+      }
+      card.createEl("button", { text: "+ Эра", cls: "chronology-button" }).addEventListener("click", () => {
+        if (!cal.forwardEras) cal.forwardEras = [];
+        const lastEnd = cal.forwardEras.length > 0 ? cal.forwardEras[cal.forwardEras.length - 1].startYear + 500 : 1;
+        cal.forwardEras.push({ name: "Новая эра", suffix: "э.", startYear: lastEnd });
+        this.renderList();
+      });
+    }
+    if (this.state.calendars.length === 0) {
+      this.listEl.createEl("p", { text: "Нет календарей. Даты отображаются как абсолютные числа.", cls: "setting-item-description" });
+    }
   }
   onClose() { this.contentEl.empty(); }
 }

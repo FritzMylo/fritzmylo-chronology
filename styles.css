@@ -134,9 +134,9 @@
 }
 
 .chronology-grid .chronology-col-structure { width: 58px; }
-.chronology-grid .chronology-col-date { width: 105px; }
+.chronology-grid .chronology-col-date { width: 155px; }
 .chronology-grid .chronology-col-region { width: 15%; }
-.chronology-grid .chronology-col-title { width: 25%; }
+.chronology-grid .chronology-col-title { width: 22%; }
 .chronology-grid .chronology-col-description { width: auto; }
 
 .chronology-grid th {
@@ -555,6 +555,76 @@ input.chronology-cell-input {
   color: var(--text-error);
 }
 
+.chronology-calendar-card {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+}
+
+.chronology-calendar-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.chronology-calendar-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+
+.chronology-calendar-section-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin: 8px 0 4px;
+  font-weight: var(--font-semibold);
+}
+
+.chronology-calendar-era-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.chronology-calendar-era-row .chronology-cell-input {
+  flex: 1;
+}
+
+.chronology-calendar-select {
+  padding: 3px 6px;
+  font-size: 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 4px;
+  background: var(--background-primary);
+  color: var(--text-normal);
+}
+
+.chronology-calendar-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 8px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+}
+
+.chronology-calendar-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.chronology-calendar-field label {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
 .chronology-modal-actions {
   display: flex;
   gap: 8px;
@@ -888,6 +958,199 @@ input.chronology-cell-input {
 
 .chronology-editor-panel-title {
   font-weight: var(--font-semibold);
+}
+
+.chronology-date-mode-btn {
+  background: var(--background-modifier-hover) !important;
+  border: none !important;
+  border-right: 1px solid var(--background-modifier-border) !important;
+  border-radius: 0 !important;
+  padding: 0 6px !important;
+  margin: 0 !important;
+  font-size: 12px;
+  color: var(--text-muted);
+  cursor: pointer;
+  width: 30px !important;
+  text-align: center;
+  caret-color: transparent;
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+.chronology-date-row {
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 4px;
+  background: var(--background-primary);
+  margin: 2px 4px;
+}
+
+.chronology-date-cell-wrap {
+  display: flex;
+  align-items: stretch;
+  position: relative;
+  overflow: hidden;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  flex: 1;
+}
+
+.chronology-date-number {
+  flex: 1;
+  min-width: 40px;
+  width: auto !important;
+  border: none !important;
+  background: transparent !important;
+  outline: none !important;
+  box-shadow: none !important;
+  margin: 0 !important;
+  padding: 4px 6px !important;
+  font-size: inherit;
+  border-radius: 0 !important;
+}
+
+.chronology-date-era-container {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  border-left: 1px solid var(--background-modifier-border);
+  background: var(--background-modifier-hover);
+}
+
+.chronology-date-td {
+  position: relative;
+  padding: 0 !important;
+}
+
+.chronology-date-era-input {
+  background: color-mix(in srgb, var(--background-secondary) 50%, transparent) !important;
+  border: none !important;
+  border-radius: 0 !important;
+  border-left: 1px solid var(--background-modifier-border) !important;
+  padding: 4px 6px !important;
+  margin: 0 !important;
+  font-size: 10px;
+  color: var(--text-muted);
+  cursor: pointer;
+  white-space: nowrap;
+  font-family: inherit;
+  outline: none !important;
+  box-shadow: none !important;
+  width: 50px !important;
+  text-align: center;
+  caret-color: transparent;
+}
+
+.chronology-date-era-dropdown {
+  display: none;
+  position: absolute;
+  top: 100%;
+  right: 0;
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 4px;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.12);
+  z-index: 30;
+  min-width: 60px;
+  padding: 2px 0;
+}
+
+.chronology-date-era-dropdown.is-open {
+  display: block;
+}
+
+.chronology-date-era-item {
+  padding: 4px 10px;
+  font-size: 11px;
+  cursor: pointer;
+  color: var(--text-normal);
+}
+
+.chronology-date-era-item:hover {
+  background: var(--background-modifier-hover);
+}
+
+.chronology-date-era-item.is-active {
+  color: var(--interactive-accent);
+  font-weight: var(--font-semibold);
+}
+
+.chronology-editor-date-row {
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 4px;
+  background: var(--background-primary);
+  margin-bottom: 4px;
+  position: relative;
+}
+
+.chronology-date-mode-badge {
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
+  background: var(--background-modifier-hover);
+  border-right: 1px solid var(--background-modifier-border);
+  font-size: 12px;
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.chronology-date-mode-badge:hover {
+  color: var(--text-normal);
+}
+
+.chronology-editor-date-row .chronology-editor-panel-input {
+  border: none !important;
+  background: transparent !important;
+  outline: none !important;
+  box-shadow: none !important;
+  margin: 0 !important;
+  border-radius: 0 !important;
+  flex: 1;
+  min-width: 0;
+}
+
+.chronology-date-era-panel {
+  display: flex;
+  align-items: center;
+  border-left: 1px solid var(--background-modifier-border);
+  background: var(--background-modifier-hover);
+  position: relative;
+}
+
+.chronology-date-era-panel-label {
+  padding: 0 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.chronology-date-era-panel-label:hover {
+  color: var(--text-normal);
+}
+
+.chronology-editor-date-row .chronology-era-select {
+  -webkit-appearance: none;
+  appearance: none;
+  border: none !important;
+  border-left: 1px solid var(--background-modifier-border) !important;
+  background: var(--background-modifier-hover) !important;
+  border-radius: 0 !important;
+  margin: 0 !important;
+  padding: 4px 8px !important;
+  outline: none !important;
+  box-shadow: none !important;
+  font-size: 12px;
+  color: var(--text-muted);
+  cursor: pointer;
 }
 
 .chronology-editor-panel-close {

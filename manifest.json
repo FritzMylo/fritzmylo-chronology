@@ -1,7 +1,7 @@
 {
   "id": "fritzmylo-chronology",
   "name": "FritzMylo's Chronology",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "minAppVersion": "1.5.0",
   "description": "Chronology editor with table and graph views: events, causal links, nested processes, region clustering, Markdown publishing.",
   "author": "FritzMylo",
