@@ -16,11 +16,14 @@ const VIEW_TYPE = "fritzmylo-chronology-editor";
 const DEFAULT_SETTINGS = {
   sourceFilePath: "",
   graphNodeStyle: "dot",
+  graphGapYears: 100,
   columnDate: "Дата",
   columnRegion: "Регион",
   columnEvent: "Событие",
   columnDescription: "Описание"
 };
+const DATA_DIR = ".chronology";
+const FRONTMATTER_ID_KEY = "chronology-id";
 const CHRONOLOGY_BLOCK_START = "<!-- fritzmylo-chronology:start -->";
 const CHRONOLOGY_BLOCK_END = "<!-- fritzmylo-chronology:end -->";
 
@@ -124,9 +127,9 @@ function parseChronology(markdown, columns = null) {
     const event = {
       line,
       date: cells[0].replace(/<br\s*\/?>/gi, " ").trim(),
-      region: cells[1].replace(/<br\s*\/?>/gi, " ").trim(),
+      region: stripRegionLinks(cells[1].replace(/<br\s*\/?>/gi, " ")).trim(),
       title: normalizeTitle(cells[2]),
-      description: cells[3].replace(/<br\s*\/?>/gi, " ").trim(),
+      description: cells[3].trim(),
       rawLine: lines[line]
     };
     event.sourceSignature = eventSignature(event);
@@ -141,13 +144,24 @@ function eventSignature(event) {
     .join("\u241f");
 }
 
+function comparableText(value) {
+  return String(value || "")
+    .replace(/\\\|/g, "|")
+    .replace(/<br\s*\/?>/gi, " ")
+    .replace(/^\*\*/, "")
+    .replace(/\*\*$/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function comparableSignature(event) {
+  return [event.date, event.region, event.title, event.description]
+    .map(comparableText)
+    .join("\u241f");
+}
+
 function eventChanged(oldEvent, nextEvent) {
-  return (
-    oldEvent.date !== nextEvent.date ||
-    oldEvent.region !== nextEvent.region ||
-    oldEvent.title !== nextEvent.title ||
-    oldEvent.description !== nextEvent.description
-  );
+  return comparableSignature(oldEvent) !== comparableSignature(nextEvent);
 }
 
 function makeId(existingIds, seed = 1) {
@@ -161,16 +175,19 @@ function reconcile(previous, parsedEvents) {
   const priorOrder = previous && Array.isArray(previous.order) ? previous.order : [];
   const warnings = previous && previous.warnings ? previous.warnings : {};
   const existingIds = new Set(Object.keys(priorEvents));
-  const unusedIds = new Set(priorOrder.filter((id) => priorEvents[id]));
+  const available = priorOrder.filter((id) => priorEvents[id]);
+  const unusedIds = new Set(available);
+  const assigned = new Array(parsedEvents.length).fill(null);
   const exactBuckets = new Map();
   const titleBuckets = new Map();
-  for (const id of unusedIds) {
+  for (const id of available) {
     const oldEvent = priorEvents[id];
-    const signature = eventSignature(oldEvent);
+    const signature = comparableSignature(oldEvent);
     if (!exactBuckets.has(signature)) exactBuckets.set(signature, []);
     exactBuckets.get(signature).push(id);
-    if (!titleBuckets.has(oldEvent.title)) titleBuckets.set(oldEvent.title, []);
-    titleBuckets.get(oldEvent.title).push(id);
+    const title = comparableText(oldEvent.title);
+    if (!titleBuckets.has(title)) titleBuckets.set(title, []);
+    titleBuckets.get(title).push(id);
   }
   function takeCandidate(bucket) {
     if (!bucket) return null;
@@ -183,6 +200,36 @@ function reconcile(previous, parsedEvents) {
     }
     return null;
   }
+  for (let index = 0; index < parsedEvents.length; index += 1) {
+    assigned[index] = takeCandidate(exactBuckets.get(comparableSignature(parsedEvents[index])));
+  }
+
+  const titleCountInFile = new Map();
+  for (const parsed of parsedEvents) {
+    const title = comparableText(parsed.title);
+    titleCountInFile.set(title, (titleCountInFile.get(title) || 0) + 1);
+  }
+  for (let index = 0; index < parsedEvents.length; index += 1) {
+    if (assigned[index]) continue;
+    const title = comparableText(parsedEvents[index].title);
+    if (titleCountInFile.get(title) !== 1) continue;
+    const bucket = (titleBuckets.get(title) || []).filter((id) => unusedIds.has(id));
+    if (bucket.length !== 1) continue;
+    assigned[index] = takeCandidate(bucket);
+  }
+
+  for (let index = 0; index < parsedEvents.length; index += 1) {
+    if (assigned[index]) continue;
+    const parsed = parsedEvents[index];
+    const found = available.find((id) => unusedIds.has(id) && (
+      comparableText(priorEvents[id].date) === comparableText(parsed.date) ||
+      comparableText(priorEvents[id].title) === comparableText(parsed.title)
+    ));
+    if (!found) continue;
+    unusedIds.delete(found);
+    assigned[index] = found;
+  }
+
   let seed = 1;
   const nextEvents = {};
   const nextOrder = [];
@@ -190,17 +237,7 @@ function reconcile(previous, parsedEvents) {
   const newIds = [];
   for (let index = 0; index < parsedEvents.length; index += 1) {
     const parsed = parsedEvents[index];
-    let id = takeCandidate(exactBuckets.get(eventSignature(parsed)));
-    if (!id) {
-      const sameTitle = titleBuckets.get(parsed.title) || [];
-      if (sameTitle.filter((candidate) => unusedIds.has(candidate)).length === 1) {
-        id = takeCandidate(sameTitle);
-      }
-    }
-    if (!id && priorOrder[index] && unusedIds.has(priorOrder[index])) {
-      id = priorOrder[index];
-      unusedIds.delete(id);
-    }
+    let id = assigned[index];
     if (!id) {
       const generated = makeId(existingIds, seed);
       id = generated.id;
@@ -237,6 +274,180 @@ function reconcile(previous, parsedEvents) {
   };
 }
 
+function reconcileState(previous, parsedEvents) {
+  const result = reconcile(previous, parsedEvents);
+  const carried = { ...(previous || {}) };
+  delete carried.events;
+  delete carried.order;
+  delete carried.warnings;
+  delete carried.updatedAt;
+  const state = { ...carried, ...result.state };
+  if (Array.isArray(previous && previous.collapsedIds)) {
+    state.collapsedIds = previous.collapsedIds.filter((id) => state.events[id]);
+  }
+  let droppedLinks = 0;
+  for (const event of Object.values(state.events)) {
+    if (event.parentId && !state.events[event.parentId]) {
+      event.parentId = null;
+      droppedLinks += 1;
+    }
+    const relations = (event.relations || []).filter((relation) => state.events[relation.to]);
+    if (relations.length !== (event.relations || []).length) {
+      droppedLinks += (event.relations || []).length - relations.length;
+      event.relations = relations;
+    }
+  }
+  result.state = state;
+  result.droppedLinks = droppedLinks;
+  return result;
+}
+
+function markdownRowSnapshot(markdown, columns) {
+  const parsed = parseChronology(markdown, columns);
+  if (parsed.headerLine < 0 || parsed.separatorLine < 0) return null;
+  return { parsed, fingerprint: parsed.events.map(comparableSignature).join("\u241e") };
+}
+
+function compareStateWithParsed(state, parsedEvents) {
+  const counts = new Map();
+  for (const id of state.order) {
+    if (!state.events[id]) continue;
+    const signature = comparableSignature(state.events[id]);
+    counts.set(signature, (counts.get(signature) || 0) + 1);
+  }
+  let onlyInFile = 0;
+  for (const event of parsedEvents) {
+    const signature = comparableSignature(event);
+    const left = counts.get(signature) || 0;
+    if (left > 0) counts.set(signature, left - 1);
+    else onlyInFile += 1;
+  }
+  let onlyInState = 0;
+  for (const left of counts.values()) onlyInState += left;
+  return { onlyInFile, onlyInState, divergent: onlyInFile > 0 || onlyInState > 0 };
+}
+
+function splitRegionCell(value) {
+  return String(value || "").split(/[,;]/).map((part) => part.trim()).filter(Boolean);
+}
+
+function joinRegionCell(names) {
+  return names.join(", ");
+}
+
+function stripRegionLinks(value) {
+  return String(value || "").replace(/\[\[([^\]]+)\]\]/g, (match, inner) => {
+    const target = inner.split(/\\?\|/)[0];
+    return target.split("/").pop().replace(/\.md$/i, "").trim();
+  });
+}
+
+function regionLinkMap(state) {
+  const map = new Map();
+  for (const region of (state && state.regions) || []) {
+    if (region.notePath) map.set(region.name, region.notePath);
+  }
+  return map;
+}
+
+function regionCellForPublish(value, linkMap) {
+  if (!linkMap || linkMap.size === 0) return value;
+  return joinRegionCell(splitRegionCell(value).map((name) => (linkMap.has(name) ? `[[${name}]]` : name)));
+}
+
+function makeRegionId(regions) {
+  let index = (regions || []).length + 1;
+  const taken = new Set((regions || []).map((region) => region.id));
+  while (taken.has(`reg-${String(index).padStart(3, "0")}`)) index += 1;
+  return `reg-${String(index).padStart(3, "0")}`;
+}
+
+function syncRegionsFromEvents(state) {
+  if (!Array.isArray(state.regions)) state.regions = [];
+  const known = new Set(state.regions.map((region) => region.name));
+  const found = new Set();
+  for (const event of Object.values(state.events || {})) {
+    for (const name of splitRegionCell(event.region)) found.add(name);
+  }
+  let added = 0;
+  for (const name of [...found].sort((a, b) => a.localeCompare(b, "ru"))) {
+    if (known.has(name)) continue;
+    state.regions.push({ id: makeRegionId(state.regions), name, notePath: "" });
+    known.add(name);
+    added += 1;
+  }
+  return added;
+}
+
+function migrateRegionListV4(state) {
+  if (!state || Array.isArray(state.regions)) return false;
+  state.regions = [];
+  syncRegionsFromEvents(state);
+  return true;
+}
+
+function countRegionEvents(state, name) {
+  let count = 0;
+  for (const event of Object.values(state.events || {})) {
+    if (splitRegionCell(event.region).includes(name)) count += 1;
+  }
+  return count;
+}
+
+function validateRegionName(state, name, currentId) {
+  const trimmed = String(name || "").trim();
+  if (!trimmed) return "Имя региона не может быть пустым.";
+  if (/[,;|]/.test(trimmed)) return "В имени региона нельзя использовать запятую, точку с запятой и вертикальную черту.";
+  if ((state.regions || []).some((region) => region.name === trimmed && region.id !== currentId)) {
+    return "Регион с таким именем уже есть.";
+  }
+  return null;
+}
+
+function renameRegionEverywhere(state, from, to) {
+  let touched = 0;
+  for (const event of Object.values(state.events || {})) {
+    const parts = splitRegionCell(event.region);
+    if (!parts.includes(from)) continue;
+    event.region = joinRegionCell(parts.map((part) => (part === from ? to : part)));
+    touched += 1;
+  }
+  const graph = state.regionGraph || {};
+  if (graph[from]) {
+    graph[to] = graph[from];
+    delete graph[from];
+  }
+  for (const [key, list] of Object.entries(graph)) {
+    graph[key] = (list || []).map((name) => (name === from ? to : name));
+  }
+  const positions = state.regionNodePositions || {};
+  if (positions[from]) {
+    positions[to] = positions[from];
+    delete positions[from];
+  }
+  const record = (state.regions || []).find((region) => region.name === from);
+  if (record) record.name = to;
+  return touched;
+}
+
+function removeRegionEverywhere(state, name) {
+  let touched = 0;
+  for (const event of Object.values(state.events || {})) {
+    const parts = splitRegionCell(event.region);
+    if (!parts.includes(name)) continue;
+    event.region = joinRegionCell(parts.filter((part) => part !== name));
+    touched += 1;
+  }
+  const graph = state.regionGraph || {};
+  delete graph[name];
+  for (const [key, list] of Object.entries(graph)) {
+    graph[key] = (list || []).filter((item) => item !== name);
+  }
+  if (state.regionNodePositions) delete state.regionNodePositions[name];
+  state.regions = (state.regions || []).filter((region) => region.name !== name);
+  return touched;
+}
+
 function descendantsOf(state, rootId) {
   const result = [];
   const queue = [rootId];
@@ -271,10 +482,13 @@ function wouldCreateCycle(state, childId, parentId) {
   return childId === parentId || descendantsOf(state, childId).includes(parentId);
 }
 
-function addWarning(state, id, message) {
+function addWarning(state, id, code, text) {
   if (!state.events[id]) return;
   if (!state.warnings[id]) state.warnings[id] = [];
-  if (!state.warnings[id].includes(message)) state.warnings[id].push(message);
+  const duplicate = state.warnings[id].some(
+    (warning) => warningCode(warning) === code && warningText(warning) === text
+  );
+  if (!duplicate) state.warnings[id].push(makeWarning(code, text));
 }
 
 function propagateImpact(state, changedIds) {
@@ -282,19 +496,19 @@ function propagateImpact(state, changedIds) {
     const changed = state.events[changedId];
     if (!changed) continue;
     for (const ancestorId of ancestorsOf(state, changedId)) {
-      addWarning(state, ancestorId, `Изменено вложенное событие: ${changed.title}`);
+      addWarning(state, ancestorId, "impact.nested-changed", `Изменено вложенное событие: ${changed.title}`);
     }
     for (const descendantId of descendantsOf(state, changedId)) {
-      addWarning(state, descendantId, `Изменено родительское событие: ${changed.title}`);
+      addWarning(state, descendantId, "impact.parent-changed", `Изменено родительское событие: ${changed.title}`);
     }
     for (const relation of changed.relations || []) {
       if (state.events[relation.to]) {
-        addWarning(state, relation.to, `Изменено связанное событие: ${changed.title}`);
+        addWarning(state, relation.to, "impact.relation-changed", `Изменено связанное событие: ${changed.title}`);
       }
     }
     for (const candidate of Object.values(state.events)) {
       if ((candidate.relations || []).some((relation) => relation.to === changedId)) {
-        addWarning(state, candidate.id, `Изменено связанное событие: ${changed.title}`);
+        addWarning(state, candidate.id, "impact.relation-changed", `Изменено связанное событие: ${changed.title}`);
       }
     }
   }
@@ -360,12 +574,43 @@ function formatDateDisplay(dateStr, calendars, activeId) {
   return `${start} \u2013 ${end}`;
 }
 
+function eventsWord(count) {
+  const abs = Math.abs(count) % 100;
+  const tail = abs % 10;
+  if (abs > 10 && abs < 20) return "событий";
+  if (tail === 1) return "событие";
+  if (tail >= 2 && tail <= 4) return "события";
+  return "событий";
+}
+
+function yearsWord(count) {
+  const abs = Math.abs(count) % 100;
+  const tail = abs % 10;
+  if (abs > 10 && abs < 20) return "лет";
+  if (tail === 1) return "год";
+  if (tail >= 2 && tail <= 4) return "года";
+  return "лет";
+}
+
+function eraOrderProblems(calendar) {
+  const eras = (calendar && calendar.forwardEras) || [];
+  const problems = [];
+  for (let index = 1; index < eras.length; index += 1) {
+    const previous = eras[index - 1];
+    const current = eras[index];
+    if ((current.startYear || 0) <= (previous.startYear || 0)) {
+      problems.push(`${calendar.name}: «${current.name || "эра"}» начинается не позже предыдущей «${previous.name || "эра"}»`);
+    }
+  }
+  return problems;
+}
+
 function relationLabel(type) {
   if (type === "leads") return "ведёт к";
   return "пересматривать вместе";
 }
 
-function isFormalWarning(message) {
+function legacyFormalWarningText(message) {
   const text = String(message || "");
   return (
     text.startsWith("Событие выходит за границы") ||
@@ -375,6 +620,41 @@ function isFormalWarning(message) {
     text.startsWith("Событие должно находиться внутри") ||
     text.endsWith("вышло за временные границы")
   );
+}
+
+function makeWarning(code, text) {
+  return { code, text };
+}
+
+function warningText(warning) {
+  if (warning && typeof warning === "object") return String(warning.text || "");
+  return String(warning || "");
+}
+
+function warningCode(warning) {
+  if (warning && typeof warning === "object" && warning.code) return String(warning.code);
+  return legacyFormalWarningText(warning) ? "formal.legacy" : "impact.legacy";
+}
+
+function isFormalWarning(warning) {
+  return warningCode(warning).startsWith("formal.");
+}
+
+function migrateWarningObjectsV3(state) {
+  if (!state || state.migrations?.warningObjectsV3) return false;
+  for (const [id, items] of Object.entries(state.warnings || {})) {
+    if (!Array.isArray(items)) {
+      delete state.warnings[id];
+      continue;
+    }
+    state.warnings[id] = items.map((item) => (
+      item && typeof item === "object" && item.code
+        ? item
+        : makeWarning(warningCode(item), warningText(item))
+    ));
+  }
+  state.migrations = { ...(state.migrations || {}), warningObjectsV3: true };
+  return true;
 }
 
 function clearFormalWarnings(state) {
@@ -388,22 +668,29 @@ function clearFormalWarnings(state) {
 function validateTemporalRules(state) {
   clearFormalWarnings(state);
   for (const event of Object.values(state.events)) {
+    const own = parseInterval(event.date);
+    if (!own) {
+      const raw = String(event.date || "").trim();
+      addWarning(state, event.id, "formal.date-unparsed", raw
+        ? `Дата «${raw}» не разобрана: нужен год или диапазон годов. Событие уходит в конец хронологии.`
+        : "Дата не указана: событие уходит в конец хронологии.");
+    }
     if (event.parentId && state.events[event.parentId]) {
-      const child = parseInterval(event.date);
+      const child = own;
       const parent = parseInterval(state.events[event.parentId].date);
       if (child && parent && (child.start < parent.start || child.end > parent.end)) {
-        addWarning(state, event.id, `Событие выходит за границы «${state.events[event.parentId].title}»`);
-        addWarning(state, event.parentId, `«${event.title}» выходит за временные границы процесса`);
+        addWarning(state, event.id, "formal.child-outside-parent", `Событие выходит за границы «${state.events[event.parentId].title}»`);
+        addWarning(state, event.parentId, "formal.parent-child-outside", `«${event.title}» выходит за временные границы процесса`);
       }
     }
     for (const relation of event.relations || []) {
       const target = state.events[relation.to];
-      const left = parseInterval(event.date);
+      const left = own;
       const right = target ? parseInterval(target.date) : null;
       if (!target || !left || !right) continue;
       if (relation.type === "leads" && left.start > right.start) {
-        addWarning(state, event.id, `Нарушена связь: причина начинается позже следствия «${target.title}»`);
-        addWarning(state, target.id, `Нарушена связь с «${event.title}»`);
+        addWarning(state, event.id, "formal.cause-after-effect", `Нарушена связь: причина начинается позже следствия «${target.title}»`);
+        addWarning(state, target.id, "formal.relation-broken", `Нарушена связь с «${event.title}»`);
       }
     }
   }
@@ -429,9 +716,13 @@ function storageText(value) {
   return String(value || "").replace(/\r?\n/g, "<br>");
 }
 
-function serializeRow(event) {
-  if (event.rawLine && event.sourceSignature === eventSignature(event)) return event.rawLine;
-  return `| ${escapeCell(event.date)} | ${escapeCell(event.region)} | **${escapeCell(event.title)}** | ${escapeCell(event.description)} |`;
+function serializeRow(event, linkMap = null) {
+  const regionText = regionCellForPublish(event.region, linkMap);
+  if (event.rawLine && event.sourceSignature === eventSignature(event)) {
+    const cells = splitMarkdownRow(event.rawLine);
+    if (cells && cells.length === 4 && comparableText(cells[1]) === comparableText(regionText)) return event.rawLine;
+  }
+  return `| ${escapeCell(event.date)} | ${escapeCell(regionText)} | **${escapeCell(event.title)}** | ${escapeCell(event.description)} |`;
 }
 
 function replaceChronologyRows(markdown, orderedEvents) {
@@ -452,22 +743,22 @@ function replaceChronologyRows(markdown, orderedEvents) {
   return output.join(newline);
 }
 
-function createChronologyBlock(orderedEvents, columns = null) {
+function createChronologyBlock(orderedEvents, columns = null, linkMap = null) {
   const col = columns || { date: "Дата", region: "Регион", event: "Событие", description: "Описание" };
   return [
     CHRONOLOGY_BLOCK_START,
     `| ${col.date} | ${col.region} | ${col.event} | ${col.description} |`,
     "| --- | --- | --- | --- |",
-    ...orderedEvents.map(serializeRow),
+    ...orderedEvents.map((event) => serializeRow(event, linkMap)),
     CHRONOLOGY_BLOCK_END
   ];
 }
 
-function createChronologyMarkdown(orderedEvents, columns = null) {
+function createChronologyMarkdown(orderedEvents, columns = null, linkMap = null) {
   return [
     "# Chronology",
     "",
-    ...createChronologyBlock(orderedEvents, columns),
+    ...createChronologyBlock(orderedEvents, columns, linkMap),
     ""
   ].join("\n");
 }
@@ -488,8 +779,8 @@ function findFourColumnTable(lines) {
   return null;
 }
 
-function publishChronologyMarkdown(markdown, orderedEvents, columns = null) {
-  if (!markdown) return createChronologyMarkdown(orderedEvents, columns);
+function publishChronologyMarkdown(markdown, orderedEvents, columns = null, linkMap = null) {
+  if (!markdown) return createChronologyMarkdown(orderedEvents, columns, linkMap);
   const newline = markdown.includes("\r\n") ? "\r\n" : "\n";
   const lines = markdown.split(/\r?\n/);
   const startLines = [];
@@ -501,7 +792,7 @@ function publishChronologyMarkdown(markdown, orderedEvents, columns = null) {
   if (startLines.length === 1 && endLines.length === 1 && startLines[0] < endLines[0]) {
     return [
       ...lines.slice(0, startLines[0]),
-      ...createChronologyBlock(orderedEvents, columns),
+      ...createChronologyBlock(orderedEvents, columns, linkMap),
       ...lines.slice(endLines[0] + 1)
     ].join(newline);
   }
@@ -514,7 +805,7 @@ function publishChronologyMarkdown(markdown, orderedEvents, columns = null) {
   }
   return [
     ...lines.slice(0, table.headerLine),
-    ...createChronologyBlock(orderedEvents),
+    ...createChronologyBlock(orderedEvents, columns, linkMap),
     ...lines.slice(table.endLine)
   ].join(newline);
 }
@@ -663,17 +954,119 @@ function timeGraphLayout(ids, state) {
   return { positions, width, height: Math.max(420, 150 + lanes.length * 105), minYear, maxYear };
 }
 
-function hybridGraphLayout(ids, state, previousPositions = {}, nodeStyle = "dot") {
-  const allIntervals = Object.values(state.events).map((event) => parseInterval(event.date)).filter(Boolean);
-  const minYear = allIntervals.length > 0 ? Math.min(...allIntervals.map((interval) => interval.start)) : 0;
-  const maxYear = allIntervals.length > 0 ? Math.max(...allIntervals.map((interval) => interval.end)) : minYear + 1;
-  const span = Math.max(1, maxYear - minYear);
-  const spanWidth = 360 + span * 1.35;
+function graphAxisStep(pxPerYear) {
+  const candidates = [1, 2, 5, 10, 25, 50, 100, 200, 500, 1000, 2000];
+  for (const step of candidates) {
+    if (step * pxPerYear >= 80) return step;
+  }
+  return candidates[candidates.length - 1];
+}
+
+function occupiedYears(state, gapThreshold) {
+  const probe = chronologyTimeScale(state, 1, gapThreshold);
+  return {
+    years: probe.segments.reduce((sum, segment) => sum + (segment.to - segment.from), 0) || 1,
+    breaks: probe.breaks.length
+  };
+}
+
+function densityPxPerYear(state, count, nodeStyle, gapThreshold) {
+  const { years, breaks } = occupiedYears(state, gapThreshold);
   const perNode = nodeStyle === "rect" ? 320 : 260;
-  const densityWidth = ids.length * perNode;
-  const width = Math.max(1800, Math.min(16000, Math.max(spanWidth, densityWidth))) + 800;
+  const wanted = Math.max(360 + years * 1.35, count * perNode);
+  const maxWidth = 16000 - breaks * 54;
+  return Math.max(0.5, Math.min(wanted, maxWidth) / years);
+}
+
+function chronologyTimeScale(state, pxPerYear, gapThreshold = 100) {
+  const margin = 130;
+  const breakWidth = 54;
+  const intervals = Object.values(state.events)
+    .map((event) => parseInterval(event.date))
+    .filter(Boolean)
+    .sort((left, right) => left.start - right.start);
+  const price = Math.max(0.02, pxPerYear || 1);
+  if (intervals.length === 0) {
+    return {
+      segments: [{ from: 0, to: 1, x: margin }],
+      minYear: 0,
+      maxYear: 1,
+      pxPerYear: price,
+      width: margin * 2 + price,
+      yearToX: () => margin,
+      xToYear: () => 0,
+      breaks: []
+    };
+  }
+  const merged = [];
+  for (const interval of intervals) {
+    const last = merged[merged.length - 1];
+    const threshold = gapThreshold > 0 ? gapThreshold : Number.POSITIVE_INFINITY;
+    if (last && interval.start - last.to <= threshold) {
+      last.to = Math.max(last.to, interval.end);
+    } else {
+      merged.push({ from: interval.start, to: Math.max(interval.end, interval.start) });
+    }
+  }
+  const grid = 25;
+  const rounded = [];
+  for (const segment of merged) {
+    const from = Math.floor(segment.from / grid) * grid;
+    const to = Math.ceil(segment.to / grid) * grid;
+    const last = rounded[rounded.length - 1];
+    if (last && from <= last.to) last.to = Math.max(last.to, to);
+    else rounded.push({ from, to: Math.max(to, from + grid) });
+  }
+  merged.length = 0;
+  merged.push(...rounded);
+  const segments = [];
+  const breaks = [];
+  let cursor = margin;
+  for (let index = 0; index < merged.length; index += 1) {
+    const segment = { from: merged[index].from, to: merged[index].to, x: cursor };
+    cursor += (segment.to - segment.from) * price;
+    segments.push(segment);
+    if (index < merged.length - 1) {
+      breaks.push({ x: cursor, width: breakWidth, skipped: merged[index + 1].from - segment.to, after: segment.to });
+      cursor += breakWidth;
+    }
+  }
+  const yearToX = (year) => {
+    if (year <= segments[0].from) return segments[0].x;
+    for (const segment of segments) {
+      if (year <= segment.to) return segment.x + (year - segment.from) * price;
+    }
+    const last = segments[segments.length - 1];
+    return last.x + (last.to - last.from) * price;
+  };
+  const xToYear = (x) => {
+    for (let index = 0; index < segments.length; index += 1) {
+      const segment = segments[index];
+      const end = segment.x + (segment.to - segment.from) * price;
+      if (x <= end) return segment.from + Math.max(0, x - segment.x) / price;
+    }
+    const last = segments[segments.length - 1];
+    return last.to;
+  };
+  return {
+    segments,
+    breaks,
+    minYear: merged[0].from,
+    maxYear: merged[merged.length - 1].to,
+    pxPerYear: price,
+    width: cursor + margin,
+    yearToX,
+    xToYear
+  };
+}
+
+function hybridGraphLayout(ids, state, previousPositions = {}, nodeStyle = "dot", scale = null) {
+  const timeScale = scale || chronologyTimeScale(state, 1.35, 100);
+  const minYear = timeScale.minYear;
+  const maxYear = timeScale.maxYear;
+  const width = timeScale.width;
   const height = Math.max(1400, Math.ceil(ids.length / 5) * 110 + 260) + 600;
-  const yearX = (year) => 130 + ((year - minYear) / span) * (width - 260);
+  const yearX = (year) => timeScale.yearToX(year);
 
   const idSet = new Set(ids);
   const allEdges = buildGraphEdges(state);
@@ -701,7 +1094,7 @@ function hybridGraphLayout(ids, state, previousPositions = {}, nodeStyle = "dot"
     const xMax = yearX(interval.end);
     const cached = previousPositions[id];
     positions[id] = {
-      x: cached ? Math.max(120, Math.min(width - 120, cached.x)) : (xMin + xMax) / 2,
+      x: xMin,
       y: cached ? Math.max(48, Math.min(height - 90, cached.y)) : 0,
       vx: 0,
       vy: 0,
@@ -771,9 +1164,23 @@ function hybridGraphLayout(ids, state, previousPositions = {}, nodeStyle = "dot"
     }
   }
 
-  resolveGraphCollisions(ids, positions, width, height, 12, nodeStyle);
+  resolveGraphCollisions(ids, positions, width, height, 14, nodeStyle, true);
 
-  return { positions, constraints, width, height, minYear, maxYear, nodeStyle, freshLayout: fresh.length > ids.length * 0.5 };
+  let lowest = 0;
+  for (const id of ids) lowest = Math.max(lowest, positions[id].y);
+  const usedHeight = Math.max(600, lowest + 280);
+
+  return {
+    positions,
+    constraints,
+    width,
+    height: usedHeight,
+    minYear,
+    maxYear,
+    nodeStyle,
+    scale: timeScale,
+    freshLayout: fresh.length > ids.length * 0.5
+  };
 }
 
 function computeRegionLayout(nodeIds, state, positions, height) {
@@ -884,7 +1291,7 @@ function computeRegionLayout(nodeIds, state, positions, height) {
   return { anchors, clusterList, latitudes };
 }
 
-function resolveGraphCollisions(ids, positions, width, height, iterations = 8, nodeStyle = "dot") {
+function resolveGraphCollisions(ids, positions, width, height, iterations = 8, nodeStyle = "dot", verticalOnly = false) {
   const requiredX = nodeStyle === "rect" ? 186 : 40;
   const requiredY = nodeStyle === "rect" ? 58 : 35;
   let remaining = 0;
@@ -904,7 +1311,7 @@ function resolveGraphCollisions(ids, positions, width, height, iterations = 8, n
         remaining += 1;
         if (dx === 0) dx = rightIndex % 2 === 0 ? 0.01 : -0.01;
         if (dy === 0) dy = (leftIndex + rightIndex) % 2 === 0 ? 0.01 : -0.01;
-        let preferVertical = overlapY <= overlapX * 0.55;
+        let preferVertical = verticalOnly || overlapY <= overlapX * 0.55;
         const leftShare = left.fixed ? 0 : right.fixed ? 1 : 0.5;
         const rightShare = right.fixed ? 0 : left.fixed ? 1 : 0.5;
         const verticalDirection = dy >= 0 ? 1 : -1;
@@ -912,7 +1319,7 @@ function resolveGraphCollisions(ids, positions, width, height, iterations = 8, n
         const verticalRoom = verticalDirection > 0
           ? (left.fixed ? 0 : left.y - 44) + (right.fixed ? 0 : height - 86 - right.y)
           : (left.fixed ? 0 : height - 86 - left.y) + (right.fixed ? 0 : right.y - 44);
-        if (verticalRoom < verticalCorrection * 0.95) preferVertical = false;
+        if (!verticalOnly && verticalRoom < verticalCorrection * 0.95) preferVertical = false;
         if (preferVertical) {
           if (!left.fixed) left.y -= verticalDirection * verticalCorrection * leftShare;
           if (!right.fixed) right.y += verticalDirection * verticalCorrection * rightShare;
@@ -930,8 +1337,10 @@ function resolveGraphCollisions(ids, positions, width, height, iterations = 8, n
           if (!left.fixed) { left.vx = 0; left.vy += slideL * 0.6; }
           if (!right.fixed) { right.vx = 0; right.vy += slideR * 0.6; }
         }
-        left.x = Math.max(10, Math.min(width - 10, left.x));
-        right.x = Math.max(10, Math.min(width - 10, right.x));
+        if (!verticalOnly) {
+          left.x = Math.max(10, Math.min(width - 10, left.x));
+          right.x = Math.max(10, Math.min(width - 10, right.x));
+        }
         left.y = Math.max(10, Math.min(height - 50, left.y));
         right.y = Math.max(10, Math.min(height - 50, right.y));
       }
@@ -1045,6 +1454,11 @@ class ChronologyEditorView extends ItemView {
     this.baseline = {};
     this.selectedId = null;
     this.dirty = false;
+    this.fileFingerprint = null;
+    this.pendingImport = null;
+    this.copySelection = new Set();
+    this.lastSelectedId = null;
+    this.visibleIds = [];
     this.showAllStructure = false;
     this.displayMode = "table";
     this.graphScope = "neighbors";
@@ -1072,9 +1486,22 @@ class ChronologyEditorView extends ItemView {
   async onOpen() {
     this.containerEl.addClass("chronology-editor-host");
     this.registerDomEvent(this.containerEl, "keydown", (event) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+      const pressed = (code, latin, cyrillic) => (
+        event.code === code
+        || event.key.toLowerCase() === latin
+        || event.key.toLowerCase() === cyrillic
+      );
+      if ((event.ctrlKey || event.metaKey) && pressed("KeyS", "s", "ы")) {
         event.preventDefault();
         this.save();
+      } else if ((event.ctrlKey || event.metaKey) && pressed("KeyC", "c", "с") && this.copySelection.size > 0) {
+        const target = event.target;
+        const inField = target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable);
+        const ownText = window.getSelection && String(window.getSelection() || "").length > 0;
+        if (!(inField && target.type !== "checkbox") && !ownText) {
+          event.preventDefault();
+          this.copySelectedEvents();
+        }
       } else if (event.key === "Escape" && this.graphAction) {
         event.preventDefault();
         this.cancelGraphAction();
@@ -1093,7 +1520,7 @@ class ChronologyEditorView extends ItemView {
 
   async onClose() {
     this.stopGraphSimulation();
-    if (this.dirty) await this.save();
+    if (this.dirty) await this.save({ onConflict: "keep-note" });
   }
 
   async loadSource() {
@@ -1103,6 +1530,17 @@ class ChronologyEditorView extends ItemView {
       this.state = stored;
       this.sourcePath = stored.exportPath || stored.sourcePath || this.sourcePath;
       this.sourceMarkdown = file ? await this.app.vault.read(file) : "";
+      this.pendingImport = null;
+      this.fileFingerprint = null;
+      const snapshot = markdownRowSnapshot(this.sourceMarkdown, this.plugin.getColumns());
+      if (snapshot) {
+        this.fileFingerprint = snapshot.fingerprint;
+        const diff = compareStateWithParsed(this.state, snapshot.parsed.events);
+        if (diff.divergent) {
+          this.pendingImport = { parsed: snapshot.parsed, diff };
+          new Notice(`Таблица в заметке расходится с данными редактора: строк только в заметке ${diff.onlyInFile}, только в редакторе ${diff.onlyInState}.`);
+        }
+      }
     } else {
       if (!file) {
         this.renderError(`Для первого импорта не найден файл: ${this.sourcePath}`);
@@ -1115,13 +1553,16 @@ class ChronologyEditorView extends ItemView {
         this.renderError(`В файле не найдена таблица с колонками ${c.date}, ${c.region}, ${c.event}, ${c.description}. Имена колонок настраиваются в параметрах плагина.`);
         return;
       }
-      const legacy = null;
-      const result = reconcile(legacy || { sourcePath: this.sourcePath }, parsed.events);
+      const result = reconcileState({ sourcePath: this.sourcePath }, parsed.events);
       this.state = result.state;
       this.state.importedFrom = this.sourcePath;
       this.state.exportPath = this.sourcePath;
-      await this.plugin.writeState(this.sourcePath, this.state);
-      new Notice(`Импортировано событий: ${this.state.order.length}. Рабочие данные сохранены в ${this.plugin.getDataPath(this.sourcePath)}.`);
+      syncRegionsFromEvents(this.state);
+      const dataPath = await this.plugin.writeState(this.sourcePath, this.state);
+      const imported = markdownRowSnapshot(this.sourceMarkdown, this.plugin.getColumns());
+      this.fileFingerprint = imported ? imported.fingerprint : null;
+      this.pendingImport = null;
+      new Notice(`Импортировано событий: ${this.state.order.length}. Рабочие данные сохранены в ${dataPath}.`);
     }
     this.state.sourcePath = this.sourcePath;
     this.state.exportPath = this.sourcePath;
@@ -1129,6 +1570,78 @@ class ChronologyEditorView extends ItemView {
     this.selectedId = this.selectedId && this.state.events[this.selectedId] ? this.selectedId : this.state.order[0];
     this.dirty = false;
     this.render();
+  }
+
+  applySelectionToRows() {
+    for (const row of this.contentEl.querySelectorAll("tr[data-event-id]")) {
+      const id = row.getAttribute("data-event-id");
+      const selected = this.copySelection.has(id);
+      row.toggleClass("is-copy-selected", selected);
+      const box = row.querySelector(".chronology-copy-checkbox");
+      if (box) box.checked = selected;
+    }
+  }
+
+  renderCopyBar() {
+    if (!this.copyBarEl) return;
+    this.copyBarEl.empty();
+    const count = this.copySelection.size;
+    this.copyBarEl.toggleClass("is-visible", count > 0);
+    if (count === 0) return;
+    this.copyBarEl.createSpan({ cls: "chronology-copy-bar-text", text: `Выбрано ${count} ${eventsWord(count)}` });
+    const copy = this.copyBarEl.createEl("button", { cls: "chronology-button", text: "Копировать" });
+    copy.addEventListener("click", () => this.copySelectedEvents());
+    const clear = this.copyBarEl.createEl("button", { cls: "chronology-button", text: "Снять выделение" });
+    clear.addEventListener("click", () => {
+      this.copySelection.clear();
+      this.applySelectionToRows();
+      this.renderCopyBar();
+    });
+  }
+
+  async copySelectedEvents() {
+    const cols = this.plugin.getColumns();
+    const order = (this.visibleIds && this.visibleIds.length > 0) ? this.visibleIds : this.state.order;
+    const ids = order.filter((id) => this.copySelection.has(id) && this.state.events[id]);
+    if (ids.length === 0) return;
+    const lines = [
+      `| ${cols.date} | ${cols.region} | ${cols.event} | ${cols.description} |`,
+      "| --- | --- | --- | --- |",
+      ...ids.map((id) => {
+        const event = this.state.events[id];
+        const date = formatDateDisplay(event.date, this.state.calendars, this.state.activeCalendar);
+        return `| ${escapeCell(date)} | ${escapeCell(event.region)} | ${escapeCell(event.title)} | ${escapeCell(event.description)} |`;
+      })
+    ];
+    const text = lines.join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      new Notice(`Скопировано в буфер: ${ids.length} ${eventsWord(ids.length)}.`);
+    } catch (error) {
+      console.error(error);
+      new Notice("Буфер обмена недоступен, скопировать не удалось.");
+    }
+  }
+
+  async applyPendingImport() {
+    if (!this.pendingImport) return;
+    const result = reconcileState(this.state, this.pendingImport.parsed.events);
+    this.state = result.state;
+    this.state.sourcePath = this.sourcePath;
+    this.state.exportPath = this.sourcePath;
+    syncRegionsFromEvents(this.state);
+    propagateImpact(this.state, result.changedIds);
+    validateTemporalRules(this.state);
+    await this.plugin.writeState(this.sourcePath, this.state);
+    this.baseline = this.snapshotEvents();
+    this.dirty = false;
+    this.pendingImport = null;
+    const snapshot = markdownRowSnapshot(this.sourceMarkdown, this.plugin.getColumns());
+    this.fileFingerprint = snapshot ? snapshot.fingerprint : null;
+    if (!this.state.events[this.selectedId]) this.selectedId = this.state.order[0];
+    this.graphPositions = {};
+    this.render();
+    new Notice(`Взято из заметки: новых ${result.newIds.length}, изменённых ${result.changedIds.length}, пропавших ${result.removedIds.length}, оборванных связей снято ${result.droppedLinks}.`);
   }
 
   snapshotEvents() {
@@ -1202,6 +1715,7 @@ class ChronologyEditorView extends ItemView {
     graphButton.setAttr("aria-pressed", String(this.displayMode === "graph"));
     this.makeButton(left, "plus", "Событие", () => this.addEvent());
     this.saveButtonEl = this.makeButton(left, "save", "Сохранить", () => this.save(), this.dirty ? "is-dirty" : "");
+    this.makeButton(left, "file-text", "Заметка", () => this.openSourceNote());
     if (this.displayMode === "table") {
       this.makeButton(left, "corner-down-right", "Поместить в…", () => this.chooseParent(), "", !this.selectedId);
       this.makeButton(left, "unlink", "Убрать из процесса", () => this.clearParent(), "", !this.selectedEvent()?.parentId);
@@ -1269,9 +1783,9 @@ class ChronologyEditorView extends ItemView {
       calSelect.createEl("option", { text: "Абсолютные даты", value: "" });
       for (const cal of cals) calSelect.createEl("option", { text: cal.name, value: cal.id });
       calSelect.value = this.state.activeCalendar || "";
-      calSelect.addEventListener("change", () => {
+      calSelect.addEventListener("change", async () => {
         this.state.activeCalendar = calSelect.value || null;
-        this.plugin.writeState(this.sourcePath, this.state);
+        await this.plugin.writeState(this.sourcePath, this.state);
         this.render();
       });
     }
@@ -1293,13 +1807,13 @@ class ChronologyEditorView extends ItemView {
       wHead.createSpan({ text: `Предупреждения: ${warningCount}`, cls: "chronology-editor-panel-title" });
       const clearAll = wHead.createEl("button", { text: "Снять все пометки", cls: "chronology-button" });
       clearAll.setAttr("title", "Снимает пометки «изменено связанное». Формальные нарушения останутся, пока не исправлены даты.");
-      clearAll.addEventListener("click", () => {
+      clearAll.addEventListener("click", async () => {
         for (const [wid, items] of Object.entries(this.state.warnings)) {
           const remaining = (items || []).filter(isFormalWarning);
           if (remaining.length > 0) this.state.warnings[wid] = remaining;
           else delete this.state.warnings[wid];
         }
-        this.plugin.writeState(this.sourcePath, this.state);
+        await this.plugin.writeState(this.sourcePath, this.state);
         this.render();
       });
       const wList = wPanel.createDiv({ cls: "chronology-warnings-list" });
@@ -1310,18 +1824,37 @@ class ChronologyEditorView extends ItemView {
           const row = wList.createDiv({ cls: `chronology-warnings-row${isFormalWarning(message) ? " is-formal" : ""}` });
           const linkBtn = row.createEl("button", { text: `${ev.date} — ${ev.title}`, cls: "chronology-text-action" });
           linkBtn.addEventListener("click", () => this.goToEvent(wid));
-          row.createSpan({ text: message, cls: "chronology-warnings-message" });
+          row.createSpan({ text: warningText(message), cls: "chronology-warnings-message" });
           const dismiss = row.createEl("button", { text: "×", cls: "chronology-editor-remove" });
           dismiss.setAttr("title", isFormalWarning(message) ? "Формальное нарушение вернётся при проверке, если даты не исправлены" : "Снять пометку");
-          dismiss.addEventListener("click", () => {
+          dismiss.addEventListener("click", async () => {
             this.state.warnings[wid] = (this.state.warnings[wid] || []).filter((m) => m !== message);
             if (this.state.warnings[wid].length === 0) delete this.state.warnings[wid];
-            this.plugin.writeState(this.sourcePath, this.state);
+            await this.plugin.writeState(this.sourcePath, this.state);
             this.render();
           });
         }
       }
     }
+
+    if (this.pendingImport) {
+      const bar = content.createDiv({ cls: "chronology-import-bar" });
+      bar.createSpan({
+        cls: "chronology-import-bar-text",
+        text: `Заметка правилась вне редактора: строк только в заметке ${this.pendingImport.diff.onlyInFile}, только в редакторе ${this.pendingImport.diff.onlyInState}. При импорте матрёшка, связи и календари сохраняются.`
+      });
+      const take = bar.createEl("button", { text: "Взять из заметки", cls: "chronology-button" });
+      take.addEventListener("click", () => this.applyPendingImport());
+      const keep = bar.createEl("button", { text: "Оставить данные редактора", cls: "chronology-button" });
+      keep.addEventListener("click", () => {
+        this.pendingImport = null;
+        this.fileFingerprint = null;
+        this.render();
+      });
+    }
+
+    this.copyBarEl = content.createDiv({ cls: "chronology-copy-bar" });
+    this.renderCopyBar();
 
     if (this.displayMode === "table") {
       const summary = content.createDiv({ cls: "chronology-selection-summary" });
@@ -1344,7 +1877,17 @@ class ChronologyEditorView extends ItemView {
     const thead = table.createEl("thead");
     const header = thead.createEl("tr");
     const cols = this.plugin.getColumns();
-    header.createEl("th", { text: "" });
+    const selectTh = header.createEl("th", { cls: "chronology-select-th" });
+    const selectAll = selectTh.createEl("input", { type: "checkbox", cls: "chronology-copy-checkbox" });
+    selectAll.setAttr("title", "Выделить все показанные события");
+    selectAll.addEventListener("click", () => {
+      for (const id of this.visibleIds) {
+        if (selectAll.checked) this.copySelection.add(id);
+        else this.copySelection.delete(id);
+      }
+      this.applySelectionToRows();
+      this.renderCopyBar();
+    });
     header.createEl("th", { text: cols.date });
     const regionTh = header.createEl("th", { cls: "chronology-header-filterable" });
     const regionThWrap = regionTh.createDiv({ cls: "chronology-header-filter-wrap" });
@@ -1387,8 +1930,9 @@ class ChronologyEditorView extends ItemView {
     const tbody = table.createEl("tbody");
 
     const regionSuggestions = new Set();
+    for (const region of this.state.regions || []) regionSuggestions.add(region.name);
     for (const ev of Object.values(this.state.events)) {
-      for (const r of String(ev.region || "").split(/[,;]/).map((s) => s.trim()).filter(Boolean)) regionSuggestions.add(r);
+      for (const r of splitRegionCell(ev.region)) regionSuggestions.add(r);
     }
     const datalist = table.createEl("datalist", { attr: { id: "chronology-region-datalist" } });
     for (const r of [...regionSuggestions].sort()) datalist.createEl("option", { value: r });
@@ -1421,6 +1965,7 @@ class ChronologyEditorView extends ItemView {
       displayOrder = this.state.order;
     }
 
+    this.visibleIds = [];
     for (const id of displayOrder) {
       if (hiddenIds.has(id)) continue;
       const event = this.state.events[id];
@@ -1428,6 +1973,7 @@ class ChronologyEditorView extends ItemView {
         const regions = String(event.region || "").split(/[,;]/).map((s) => s.trim());
         if (!regions.includes(this.tableRegionFilter)) continue;
       }
+      this.visibleIds.push(id);
       const depth = this.tableStructureOrder ? ancestorsOf(this.state, id).length : 0;
       const hasChildren = this.tableStructureOrder && this.state.order.some((cid) => this.state.events[cid].parentId === id);
       this.renderEventRow(tbody, event, { depth, hasChildren, collapsed: collapsedSet.has(id) });
@@ -1442,12 +1988,55 @@ class ChronologyEditorView extends ItemView {
     }
   }
 
-  toggleCollapse(id) {
+  async openSourceNote() {
+    if (!this.sourcePath) return;
+    const file = this.app.vault.getAbstractFileByPath(this.sourcePath);
+    if (!file) {
+      new Notice("Заметка не найдена.");
+      return;
+    }
+    if (this.dirty) await this.save();
+    this.plugin.suppressAutoSwitch = this.sourcePath;
+    const leaf = this.app.workspace.getLeaf("tab");
+    await leaf.openFile(file);
+  }
+
+  openRegionNote(name, newLeaf) {
+    const record = (this.state.regions || []).find((region) => region.name === name);
+    if (!record || !record.notePath) return false;
+    this.app.workspace.openLinkText(record.notePath, this.sourcePath || "", newLeaf);
+    return true;
+  }
+
+  repositionByDate(id) {
+    const event = this.state.events[id];
+    if (!event) return false;
+    const interval = parseInterval(event.date);
+    if (!interval) return false;
+    const previous = this.state.order;
+    if (previous.indexOf(id) < 0) return false;
+    const rest = previous.filter((other) => other !== id);
+    let insertAt = rest.length;
+    for (let index = 0; index < rest.length; index += 1) {
+      const other = parseInterval(this.state.events[rest[index]].date);
+      if (!other) continue;
+      if (other.start > interval.start || (other.start === interval.start && other.end > interval.end)) {
+        insertAt = index;
+        break;
+      }
+    }
+    rest.splice(insertAt, 0, id);
+    if (rest.every((other, index) => other === previous[index])) return false;
+    this.state.order = rest;
+    return true;
+  }
+
+  async toggleCollapse(id) {
     if (!this.state.collapsedIds) this.state.collapsedIds = [];
     const idx = this.state.collapsedIds.indexOf(id);
     if (idx >= 0) this.state.collapsedIds.splice(idx, 1);
     else this.state.collapsedIds.push(id);
-    this.plugin.writeState(this.sourcePath, this.state);
+    await this.plugin.writeState(this.sourcePath, this.state);
     const scrollEl = this.contentEl;
     const gridScroll = scrollEl.querySelector(".chronology-grid-scroll");
     const savedContent = scrollEl.scrollTop;
@@ -1495,9 +2084,9 @@ class ChronologyEditorView extends ItemView {
     }
 
     const zoomGroup = controls.createDiv({ cls: "chronology-toolbar-group chronology-graph-zoom" });
-    this.makeButton(zoomGroup, "minus", "", () => this.changeGraphZoom(-0.15), "", this.graphZoom <= 0.55);
+    this.makeButton(zoomGroup, "minus", "", () => this.changeGraphZoom(-0.15), "", this.graphZoom <= this.minGraphZoom() + 0.001);
     zoomGroup.createSpan({ text: `${Math.round(this.graphZoom * 100)}%`, cls: "chronology-graph-zoom-value" });
-    this.makeButton(zoomGroup, "plus", "", () => this.changeGraphZoom(0.15), "", this.graphZoom >= 1.75);
+    this.makeButton(zoomGroup, "plus", "", () => this.changeGraphZoom(0.15), "", this.graphZoom >= 2.9);
     this.makeButton(zoomGroup, "maximize", "100%", () => {
       this.graphZoom = 1;
       this.render();
@@ -1542,6 +2131,7 @@ class ChronologyEditorView extends ItemView {
     this.makeButton(zoomGroup, "map", "Регионы", () => {
       new RegionGraphModal(this.app, this.state, this.plugin, this.sourcePath, () => {
         this.graphPositions = {};
+        this.setDirty(true);
         this.render();
       }).open();
     });
@@ -1554,7 +2144,10 @@ class ChronologyEditorView extends ItemView {
     const graphBody = graphArea.createDiv({ cls: "chronology-graph-body" });
     const viewport = graphBody.createDiv({ cls: `chronology-graph-viewport${this.graphAction ? " is-connecting" : ""}` });
     this.graphAxisBar = graphArea.createDiv({ cls: "chronology-time-axis-bar" });
-    viewport.addEventListener("scroll", () => { if (this.updateAxisBar) this.updateAxisBar(); });
+    viewport.addEventListener("scroll", () => {
+      if (this.updateAxisBar) this.updateAxisBar();
+      if (this.updateGapLabels) this.updateGapLabels();
+    });
     this.graphInfoPanel = content.createDiv({ cls: "chronology-info-panel" });
     this.graphInfoPanel.addEventListener("mouseenter", () => {
       if (this.graphInfoTimeout) { clearTimeout(this.graphInfoTimeout); this.graphInfoTimeout = null; }
@@ -1595,6 +2188,7 @@ class ChronologyEditorView extends ItemView {
       viewport.scrollLeft = savedScroll.left;
       viewport.scrollTop = savedScroll.top;
       if (this.updateAxisBar) this.updateAxisBar();
+      if (this.updateGapLabels) this.updateGapLabels();
     });
 
     const legend = content.createDiv({ cls: "chronology-graph-legend" });
@@ -1778,6 +2372,7 @@ class ChronologyEditorView extends ItemView {
         event.date = String(s);
       }
       this.setDirty(true);
+      if (this.repositionByDate(event.id)) this.render();
     };
 
     const dateContainer = dateWrap.createDiv();
@@ -1797,7 +2392,10 @@ class ChronologyEditorView extends ItemView {
     };
     panelRebuild();
 
-    field("Регион", "region");
+    const regionWrap = panel.createDiv({ cls: "chronology-editor-field" });
+    regionWrap.createEl("label", { text: "Регион" });
+    const regionHost = regionWrap.createDiv({ cls: "chronology-region-cell chronology-region-cell-panel" });
+    this.renderRegionCell(regionHost, event);
     field("Название", "title", true);
     field("Описание", "description", true);
 
@@ -1861,7 +2459,11 @@ class ChronologyEditorView extends ItemView {
 
   renderGraphSvg(container, nodeIds, edges) {
     const nodeStyle = this.plugin.settings.graphNodeStyle || "dot";
-    const layout = hybridGraphLayout(nodeIds, this.state, this.graphPositions, nodeStyle);
+    const gapYears = Number(this.plugin.settings.graphGapYears) || 100;
+    const price = densityPxPerYear(this.state, nodeIds.length, nodeStyle, gapYears);
+    const scale = chronologyTimeScale(this.state, price, gapYears);
+    const layout = hybridGraphLayout(nodeIds, this.state, this.graphPositions, nodeStyle, scale);
+    this.graphScale = scale;
 
     const edgeCounts = {};
     for (const id of nodeIds) edgeCounts[id] = 0;
@@ -1897,9 +2499,66 @@ class ChronologyEditorView extends ItemView {
       role: "img",
       "aria-label": "Граф связей событий хронологии"
     });
-    svg.style.width = `${Math.round(layout.width * this.graphZoom)}px`;
-    svg.style.height = `${Math.round(layout.height * this.graphZoom)}px`;
+    const applyCanvasSize = (zoom) => {
+      svg.style.width = `${Math.round(layout.width * zoom)}px`;
+      svg.style.height = `${Math.round(layout.height * zoom)}px`;
+      svg.setAttribute("viewBox", `0 0 ${layout.width} ${layout.height}`);
+    };
+    this.applyGraphCanvasSize = applyCanvasSize;
+    this.graphLayoutSize = { width: layout.width, height: layout.height };
+    const floorZoom = (() => {
+      const byHeight = (container.clientHeight || 0) / layout.height;
+      const byWidth = (container.clientWidth || 0) / layout.width;
+      return Math.max(0.05, Math.min(3, Math.max(byHeight, byWidth)));
+    })();
+    if (this.graphZoom < floorZoom) this.graphZoom = floorZoom;
+    applyCanvasSize(this.graphZoom || 1);
     container.appendChild(svg);
+    this.graphGapLabels = [];
+    this.updateGapLabels = () => {
+      const zoom = this.graphZoom || 1;
+      const middle = (container.scrollTop + container.clientHeight / 2) / zoom;
+      for (const item of this.graphGapLabels) {
+        const y = Math.max(60, middle);
+        item.element.setAttribute("y", y);
+        item.element.setAttribute("transform", `rotate(-90 ${item.centre} ${y})`);
+      }
+    };
+    for (const gap of layout.scale.breaks) {
+      svg.appendChild(svgElement("rect", {
+        x: gap.x,
+        y: 0,
+        width: gap.width,
+        height: "100%",
+        class: "chronology-graph-gap"
+      }));
+      svg.appendChild(svgElement("line", {
+        x1: gap.x + 0.5,
+        y1: 0,
+        x2: gap.x + 0.5,
+        y2: "100%",
+        class: "chronology-graph-gap-edge"
+      }));
+      svg.appendChild(svgElement("line", {
+        x1: gap.x + gap.width - 0.5,
+        y1: 0,
+        x2: gap.x + gap.width - 0.5,
+        y2: "100%",
+        class: "chronology-graph-gap-edge"
+      }));
+      const centre = gap.x + gap.width / 2;
+      const caption = svgElement("text", {
+        x: centre,
+        y: 240,
+        class: "chronology-graph-gap-label",
+        "text-anchor": "middle",
+        transform: `rotate(-90 ${centre} 240)`
+      });
+      caption.textContent = `пропущено ${gap.skipped} ${yearsWord(gap.skipped)}`;
+      svg.appendChild(caption);
+      this.graphGapLabels.push({ element: caption, centre });
+    }
+
     const defs = svgElement("defs");
     const marker = svgElement("marker", {
       id: "chronology-graph-arrow",
@@ -2126,7 +2785,7 @@ class ChronologyEditorView extends ItemView {
       });
       nodeElements[id] = group;
       const titleElement = svgElement("title");
-      titleElement.textContent = `${event.date} — ${event.title}\n${event.region}${warnings.length ? `\n${warnings.join("\n")}` : ""}`;
+      titleElement.textContent = `${event.date} — ${event.title}\n${event.region}${warnings.length ? `\n${warnings.map(warningText).join("\n")}` : ""}`;
       group.appendChild(titleElement);
       const r = nodeRadii[id] || 14;
       if (nodeStyle === "rect") {
@@ -2275,7 +2934,7 @@ class ChronologyEditorView extends ItemView {
           const hw = this.state.warnings[id] || [];
           if (hw.length > 0) {
             const wDiv = panel.createDiv({ cls: "chronology-info-warnings" });
-            for (const w of hw) wDiv.createEl("div", { text: w, cls: "chronology-info-warn" });
+            for (const w of hw) wDiv.createEl("div", { text: warningText(w), cls: "chronology-info-warn" });
           }
           const hr = (event.relations || []).filter((r) => this.state.events[r.to]);
           if (hr.length > 0) {
@@ -2309,31 +2968,30 @@ class ChronologyEditorView extends ItemView {
         axisBar.empty();
         const vw = container.clientWidth;
         if (vw <= 0) return;
+        const scale = this.graphScale;
+        if (!scale) return;
         const zoom = this.graphZoom;
-        const svgL = container.scrollLeft / zoom;
-        const svgR = (container.scrollLeft + vw) / zoom;
-        const yearL = lMin + Math.max(0, svgL - 130) / (lw - 260) * lSpan;
-        const yearR = lMin + Math.min(lw - 130, svgR - 130) / (lw - 260) * lSpan;
-        const vis = yearR - yearL;
-        if (vis <= 0) return;
-        let interval;
-        if (vis > 1000) interval = 200;
-        else if (vis > 500) interval = 100;
-        else if (vis > 200) interval = 50;
-        else if (vis > 100) interval = 25;
-        else if (vis > 50) interval = 10;
-        else interval = 5;
+        const left = container.scrollLeft / zoom;
+        const step = graphAxisStep(scale.pxPerYear * zoom);
         const axisSvg = svgElement("svg", { viewBox: `0 0 ${vw} 40` });
         axisSvg.style.width = vw + "px";
         axisSvg.style.height = "40px";
         axisSvg.appendChild(svgElement("line", { x1: 0, y1: 20, x2: vw, y2: 20, class: "chronology-time-axis" }));
-        const firstTick = Math.ceil(yearL / interval) * interval;
-        for (let year = firstTick; year <= yearR; year += interval) {
-          const x = ((year - yearL) / vis) * vw;
-          axisSvg.appendChild(svgElement("line", { x1: x, y1: 15, x2: x, y2: 25, class: "chronology-time-axis" }));
-          const label = svgElement("text", { x, y: 36, class: "chronology-time-label", "text-anchor": "middle" });
-          label.textContent = formatYear(Math.round(year), this.state.calendars, this.state.activeCalendar);
-          axisSvg.appendChild(label);
+        for (const segment of scale.segments) {
+          const first = Math.ceil(segment.from / step) * step;
+          for (let year = first; year <= segment.to; year += step) {
+            const x = (scale.yearToX(year) - left) * zoom;
+            if (x < -60 || x > vw + 60) continue;
+            axisSvg.appendChild(svgElement("line", { x1: x, y1: 15, x2: x, y2: 25, class: "chronology-time-axis" }));
+            const label = svgElement("text", { x, y: 36, class: "chronology-time-label", "text-anchor": "middle" });
+            label.textContent = formatYear(year, this.state.calendars, this.state.activeCalendar);
+            axisSvg.appendChild(label);
+          }
+        }
+        for (const gap of scale.breaks) {
+          const x = (gap.x + gap.width / 2 - left) * zoom;
+          if (x < -60 || x > vw + 60) continue;
+          axisSvg.appendChild(svgElement("line", { x1: x, y1: 14, x2: x, y2: 26, class: "chronology-time-axis is-gap" }));
         }
         axisBar.appendChild(axisSvg);
       };
@@ -2481,13 +3139,13 @@ class ChronologyEditorView extends ItemView {
       for (const id of nodeIds) {
         const node = positions[id];
         if (!node.fixed) {
-          node.vx *= 0.72;
+          node.vx = 0;
           node.vy *= 0.72;
-          node.x = Math.max(10, Math.min(width - 10, node.x + node.vx));
+          node.x = constraints[id] ? constraints[id].xMin : node.x;
           node.y = Math.max(10, Math.min(height - 50, node.y + node.vy));
         }
       }
-      const remainingCollisions = resolveGraphCollisions(nodeIds, positions, width, height, alpha > 0.15 ? 10 : 16, layout.nodeStyle);
+      const remainingCollisions = resolveGraphCollisions(nodeIds, positions, width, height, alpha > 0.15 ? 10 : 16, layout.nodeStyle, true);
       for (const id of nodeIds) {
         const node = positions[id];
         this.graphPositions[id] = { x: node.x, y: node.y };
@@ -2536,6 +3194,25 @@ class ChronologyEditorView extends ItemView {
 
     simulation.step = step;
     this.graphSimulationFrame = requestAnimationFrame(step);
+  }
+
+  fitGraphCanvasHeight(layout, nodeIds) {
+    const svg = this.contentEl.querySelector(".chronology-graph-svg");
+    if (!svg || !layout) return;
+    const viewport = this.contentEl.querySelector(".chronology-graph-viewport");
+    let lowest = 0;
+    for (const id of nodeIds) {
+      const node = layout.positions[id];
+      if (node) lowest = Math.max(lowest, node.y);
+    }
+    const floor = viewport ? viewport.clientHeight / (this.graphZoom || 1) : 0;
+    const next = Math.max(600, floor, Math.round(lowest + 120));
+    if (Math.abs(next - layout.height) < 24) return;
+    layout.height = next;
+    svg.setAttribute("viewBox", `0 0 ${layout.width} ${next}`);
+    svg.setAttribute("data-layout-height", next);
+    svg.style.height = `${Math.round(next * this.graphZoom)}px`;
+    if (this.updateGapLabels) this.updateGapLabels();
   }
 
   reheatGraphSimulation() {
@@ -2595,7 +3272,7 @@ class ChronologyEditorView extends ItemView {
       event.preventDefault();
       const delta = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
       const factor = Math.exp(-delta * 0.0015);
-      const nextZoom = Math.max(0.55, Math.min(1.9, this.graphZoom * factor));
+      const nextZoom = Math.max(this.minGraphZoom(), Math.min(3, this.graphZoom * factor));
       if (Math.abs(nextZoom - this.graphZoom) < 0.001) return;
       this.zoomGraphAt(viewport, nextZoom, event.clientX, event.clientY);
     }, { passive: false });
@@ -2610,17 +3287,16 @@ class ChronologyEditorView extends ItemView {
     const anchorY = clientY - bounds.top;
     const worldX = (viewport.scrollLeft + anchorX) / oldZoom;
     const worldY = (viewport.scrollTop + anchorY) / oldZoom;
-    const layoutWidth = Number(svg.dataset.layoutWidth);
-    const layoutHeight = Number(svg.dataset.layoutHeight);
     this.graphZoom = nextZoom;
-    svg.style.width = `${Math.round(layoutWidth * nextZoom)}px`;
-    svg.style.height = `${Math.round(layoutHeight * nextZoom)}px`;
+    if (this.applyGraphCanvasSize) this.applyGraphCanvasSize(nextZoom);
     const zoomValue = this.containerEl.querySelector(".chronology-graph-zoom-value");
     if (zoomValue) zoomValue.textContent = `${Math.round(nextZoom * 100)}%`;
     requestAnimationFrame(() => {
       viewport.scrollLeft = worldX * nextZoom - anchorX;
       viewport.scrollTop = worldY * nextZoom - anchorY;
       this.graphScroll = { left: viewport.scrollLeft, top: viewport.scrollTop };
+      if (this.updateAxisBar) this.updateAxisBar();
+      if (this.updateGapLabels) this.updateGapLabels();
     });
   }
 
@@ -2651,8 +3327,18 @@ class ChronologyEditorView extends ItemView {
     this.render();
   }
 
+  minGraphZoom() {
+    const viewport = this.contentEl.querySelector(".chronology-graph-viewport");
+    const size = this.graphLayoutSize;
+    if (!viewport || !size) return 0.25;
+    const byHeight = viewport.clientHeight / size.height;
+    const byWidth = viewport.clientWidth / size.width;
+    return Math.max(0.05, Math.min(3, Math.max(byHeight, byWidth)));
+  }
+
   changeGraphZoom(delta) {
-    this.graphZoom = Math.max(0.55, Math.min(1.9, Math.round((this.graphZoom + delta) * 20) / 20));
+    const floor = this.minGraphZoom();
+    this.graphZoom = Math.max(floor, Math.min(3, Math.round((this.graphZoom + delta) * 20) / 20));
     this.render();
   }
 
@@ -2733,24 +3419,47 @@ class ChronologyEditorView extends ItemView {
     const warnings = this.state.warnings[event.id] || [];
     if (warnings.length > 0) row.addClass("has-warning");
 
+    row.setAttr("data-event-id", event.id);
     const structureCell = row.createEl("td", { cls: "chronology-structure-cell" });
-    if (depth > 0) structureCell.createSpan({ cls: "chronology-nest-indent", attr: { style: `width: ${depth * 18}px` } });
+    const controls = structureCell.createDiv({ cls: "chronology-structure-controls" });
+    if (depth > 0) controls.createSpan({ cls: "chronology-nest-indent", attr: { style: `width: ${depth * 18}px` } });
+    const selectBox = controls.createEl("input", { type: "checkbox", cls: "chronology-copy-checkbox" });
+    selectBox.checked = this.copySelection.has(event.id);
+    if (selectBox.checked) row.addClass("is-copy-selected");
+    selectBox.setAttr("title", "Выделить для копирования (Shift — диапазон)");
+    selectBox.addEventListener("click", (clickEvent) => {
+      clickEvent.stopPropagation();
+      const visible = this.visibleIds || [];
+      if (clickEvent.shiftKey && this.lastSelectedId && visible.includes(this.lastSelectedId)) {
+        const from = visible.indexOf(this.lastSelectedId);
+        const to = visible.indexOf(event.id);
+        const [start, end] = from < to ? [from, to] : [to, from];
+        for (let index = start; index <= end; index += 1) this.copySelection.add(visible[index]);
+        this.applySelectionToRows();
+      } else {
+        if (selectBox.checked) this.copySelection.add(event.id);
+        else this.copySelection.delete(event.id);
+        row.toggleClass("is-copy-selected", selectBox.checked);
+      }
+      this.lastSelectedId = event.id;
+      this.renderCopyBar();
+    });
     if (hasChildren) {
-      const toggle = structureCell.createEl("button", { text: collapsed ? "▸" : "▾", cls: "chronology-marker chronology-collapse-toggle" });
+      const toggle = controls.createEl("button", { text: collapsed ? "▸" : "▾", cls: "chronology-marker chronology-collapse-toggle" });
       toggle.setAttr("title", collapsed ? "Развернуть части" : "Свернуть части");
       toggle.addEventListener("click", (clickEvent) => {
         clickEvent.stopPropagation();
         this.toggleCollapse(event.id);
       });
     }
-    this.renderDragHandle(structureCell, row, event);
+    this.renderDragHandle(controls, row, event);
     if (this.tableStructureOrder) this.renderStructureMarker(structureCell, event, selectedFamily);
     const dateCell = row.createEl("td", { cls: "chronology-date-td" });
     const regionCell = row.createEl("td");
     const titleCell = row.createEl("td");
     const descriptionCell = row.createEl("td");
     this.makeDateInput(dateCell, event);
-    this.makeInput(regionCell, event, "region", true, false, "chronology-region-datalist");
+    this.renderRegionCell(regionCell, event);
     this.makeInput(titleCell, event, "title", true);
     this.makeInput(descriptionCell, event, "description", true, true);
 
@@ -2771,12 +3480,12 @@ class ChronologyEditorView extends ItemView {
       if (formal.length > 0) {
         box.createEl("strong", { text: "Нарушения" });
         const list = box.createEl("ul");
-        for (const warning of formal) list.createEl("li", { text: warning });
+        for (const warning of formal) list.createEl("li", { text: warningText(warning) });
       }
       if (review.length > 0) {
         box.createEl("strong", { text: "Нужно перечитать" });
         const list = box.createEl("ul");
-        for (const warning of review) list.createEl("li", { text: warning });
+        for (const warning of review) list.createEl("li", { text: warningText(warning) });
       }
       const clear = box.createEl("button", { text: "Считать проверенным", cls: "chronology-button" });
       clear.addEventListener("click", async () => {
@@ -2960,6 +3669,10 @@ class ChronologyEditorView extends ItemView {
           event.date = `${Math.min(parts[0], parts[1])}-${Math.max(parts[0], parts[1])}`;
           rangeMode = true;
           this.setDirty(true);
+          if (this.repositionByDate(event.id)) {
+            this.render();
+            return;
+          }
           rebuild();
           return;
         }
@@ -2977,6 +3690,7 @@ class ChronologyEditorView extends ItemView {
         event.date = String(s);
       }
       this.setDirty(true);
+      if (this.repositionByDate(event.id)) this.render();
     };
 
     const rebuild = () => {
@@ -2997,6 +3711,101 @@ class ChronologyEditorView extends ItemView {
     rebuild();
   }
   
+  renderRegionCell(cell, event) {
+    cell.addClass("chronology-region-cell");
+    cell.empty();
+    const wrap = cell.createDiv({ cls: "chronology-region-cell-wrap" });
+    const names = splitRegionCell(event.region);
+    const setNames = (next) => {
+      event.region = joinRegionCell(next);
+      this.setDirty(true);
+      this.renderRegionCell(cell, event);
+    };
+    for (const name of names) {
+      const record = (this.state.regions || []).find((region) => region.name === name);
+      const linked = !!(record && record.notePath);
+      const chip = wrap.createDiv({ cls: `chronology-region-chip is-small${linked ? " is-linked" : ""}` });
+      const chipName = chip.createSpan({ cls: "chronology-region-chip-name", text: name });
+      if (linked) {
+        chipName.setAttr("title", `Открыть ${record.notePath}`);
+        chipName.addEventListener("click", (clickEvent) => {
+          clickEvent.stopPropagation();
+          this.openRegionNote(name, clickEvent.ctrlKey || clickEvent.metaKey);
+        });
+        chipName.addEventListener("mouseover", (mouseEvent) => {
+          this.app.workspace.trigger("hover-link", {
+            event: mouseEvent,
+            source: VIEW_TYPE,
+            hoverParent: this,
+            targetEl: chipName,
+            linktext: record.notePath,
+            sourcePath: this.sourcePath || ""
+          });
+        });
+      }
+      const remove = chip.createSpan({ cls: "chronology-region-chip-remove", text: "×" });
+      remove.setAttr("title", "Убрать регион");
+      remove.addEventListener("click", () => setNames(names.filter((item) => item !== name)));
+    }
+    const add = wrap.createSpan({ cls: "chronology-region-add", text: "+" });
+    add.setAttr("title", "Добавить регион");
+    add.addEventListener("click", () => this.openRegionPicker(wrap, event, names, setNames));
+  }
+
+  openRegionPicker(wrap, event, names, setNames) {
+    for (const open of document.querySelectorAll(".chronology-region-picker")) open.remove();
+    const picker = wrap.createDiv({ cls: "chronology-region-picker" });
+    const input = picker.createEl("input", { type: "text", cls: "chronology-region-picker-input", attr: { placeholder: "Регион" } });
+    const list = picker.createDiv({ cls: "chronology-region-picker-list" });
+    const pick = (name) => {
+      picker.remove();
+      if (!names.includes(name)) setNames([...names, name]);
+    };
+    const renderList = () => {
+      list.empty();
+      const query = input.value.trim().toLowerCase();
+      const items = (this.state.regions || [])
+        .map((region) => region.name)
+        .filter((name) => !names.includes(name) && name.toLowerCase().includes(query))
+        .sort((a, b) => a.localeCompare(b, "ru"));
+      for (const name of items) {
+        const item = list.createDiv({ cls: "chronology-region-picker-item", text: name });
+        item.addEventListener("mousedown", (mouseEvent) => {
+          mouseEvent.preventDefault();
+          pick(name);
+        });
+      }
+      if (items.length === 0) list.createDiv({ cls: "chronology-region-picker-empty", text: "Ничего не найдено" });
+    };
+    renderList();
+    const footer = picker.createDiv({ cls: "chronology-region-picker-footer" });
+    const addNew = footer.createSpan({ cls: "chronology-region-picker-add", text: "Добавить регион…" });
+    addNew.addEventListener("mousedown", (mouseEvent) => {
+      mouseEvent.preventDefault();
+      picker.remove();
+      const before = new Set((this.state.regions || []).map((region) => region.name));
+      new RegionGraphModal(this.app, this.state, this.plugin, this.sourcePath, () => {
+        const created = (this.state.regions || []).map((region) => region.name).filter((name) => !before.has(name));
+        if (created.length === 1 && !names.includes(created[0])) setNames([...names, created[0]]);
+        else this.render();
+      }).open();
+    });
+    input.addEventListener("input", renderList);
+    input.addEventListener("keydown", (keyEvent) => {
+      if (keyEvent.key === "Escape") {
+        picker.remove();
+        return;
+      }
+      if (keyEvent.key === "Enter") {
+        keyEvent.preventDefault();
+        const first = list.querySelector(".chronology-region-picker-item");
+        if (first) pick(first.textContent);
+      }
+    });
+    input.addEventListener("blur", () => window.setTimeout(() => picker.remove(), 150));
+    input.focus();
+  }
+
   makeInput(cell, event, field, multiline, description = false, datalistId = null) {
     const element = multiline
       ? cell.createEl("textarea", { cls: description ? "chronology-cell-input chronology-description-input" : "chronology-cell-input" })
@@ -3161,23 +3970,55 @@ class ChronologyEditorView extends ItemView {
     this.render();
   }
 
-  async save() {
+  async save(options = {}) {
     if (!this.state || !this.sourcePath) return;
+    if (!options.force && this.fileFingerprint !== null) {
+      const target = this.app.vault.getAbstractFileByPath(this.sourcePath);
+      if (target) {
+        const current = await this.app.vault.read(target);
+        const snapshot = markdownRowSnapshot(current, this.plugin.getColumns());
+        if (snapshot && snapshot.fingerprint !== this.fileFingerprint) {
+          this.sourceMarkdown = current;
+          this.pendingImport = {
+            parsed: snapshot.parsed,
+            diff: compareStateWithParsed(this.state, snapshot.parsed.events)
+          };
+          if (options.onConflict === "keep-note") {
+            await this.plugin.writeState(this.sourcePath, this.state);
+            this.baseline = this.snapshotEvents();
+            this.dirty = false;
+            new Notice("Заметка правилась вне редактора: рабочие данные сохранены, таблица в заметке не перезаписана.");
+            return;
+          }
+          this.render();
+          new SimpleConfirmModal(
+            this.app,
+            "Заметка правилась вне редактора",
+            "Таблица в заметке отличается от того, что редактор видел при загрузке. Перезаписать заметку данными редактора? Внешние правки строк пропадут. Отмена оставит заметку как есть, и тогда её правки можно забрать кнопкой «Взять из заметки».",
+            "Перезаписать",
+            () => this.save({ force: true })
+          ).open();
+          return;
+        }
+      }
+    }
     const changedIds = this.changedIds();
     propagateImpact(this.state, changedIds);
     validateTemporalRules(this.state);
     const ordered = this.state.order.map((id) => this.state.events[id]);
+    await this.plugin.resolveDataPath(this.sourcePath, { create: true });
     const file = this.app.vault.getAbstractFileByPath(this.sourcePath);
     const currentMarkdown = file ? await this.app.vault.read(file) : "";
     let updatedMarkdown = "";
     let publishError = null;
     try {
-      updatedMarkdown = publishChronologyMarkdown(currentMarkdown, ordered, this.plugin.getColumns());
+      updatedMarkdown = publishChronologyMarkdown(currentMarkdown, ordered, this.plugin.getColumns(), regionLinkMap(this.state));
     } catch (error) {
       publishError = error;
     }
+    const linkMap = regionLinkMap(this.state);
     for (const event of ordered) {
-      event.rawLine = serializeRow(event);
+      event.rawLine = serializeRow(event, linkMap);
       event.sourceSignature = eventSignature(event);
     }
     await this.plugin.writeState(this.sourcePath, this.state);
@@ -3185,6 +4026,9 @@ class ChronologyEditorView extends ItemView {
       this.sourceMarkdown = updatedMarkdown;
       if (file) await this.app.vault.modify(file, updatedMarkdown);
       else await this.app.vault.create(this.sourcePath, updatedMarkdown);
+      const published = markdownRowSnapshot(updatedMarkdown, this.plugin.getColumns());
+      this.fileFingerprint = published ? published.fingerprint : null;
+      this.pendingImport = null;
     }
     this.baseline = this.snapshotEvents();
     this.dirty = false;
@@ -3328,6 +4172,14 @@ module.exports = class EridaChronologyEditorPlugin extends Plugin {
   async onload() {
     const data = (await this.loadData()) || {};
     this.store = { version: 3, chronologies: {}, ...data };
+    this.idCache = new Map();
+    this.writeChain = Promise.resolve();
+    this.registerEvent(this.app.vault.on("rename", (file, oldPath) => {
+      if (this.idCache.has(oldPath)) {
+        this.idCache.set(file.path, this.idCache.get(oldPath));
+        this.idCache.delete(oldPath);
+      }
+    }));
     this.settings = { ...DEFAULT_SETTINGS, ...(this.store.settings || {}) };
     this.registerView(VIEW_TYPE, (leaf) => new ChronologyEditorView(leaf, this));
 
@@ -3336,6 +4188,10 @@ module.exports = class EridaChronologyEditorPlugin extends Plugin {
     this.registerEvent(
       this.app.workspace.on("file-open", async (file) => {
         if (!file || !file.path.endsWith(".md")) return;
+        if (this.suppressAutoSwitch === file.path) {
+          this.suppressAutoSwitch = null;
+          return;
+        }
         const mdView = this.app.workspace.getActiveViewOfType(MarkdownView);
         if (!mdView || mdView.file !== file) return;
         const leaf = mdView.leaf;
@@ -3378,10 +4234,82 @@ module.exports = class EridaChronologyEditorPlugin extends Plugin {
   }
 
   getDataPath(sourcePath) {
-    const dir = ".chronology";
-    if (!sourcePath) return `${dir}/chronology.json`;
+    if (!sourcePath) return `${DATA_DIR}/chronology.json`;
     const safe = sourcePath.replace(/\.md$/i, "").replace(/[\\/]/g, "--");
-    return `${dir}/${safe}.json`;
+    return `${DATA_DIR}/${safe}.json`;
+  }
+
+  makeChronologyId() {
+    return `chr-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  }
+
+  frontmatterIdFromText(content) {
+    const block = String(content || "").match(/^---\r?\n([\s\S]*?)\r?\n---/);
+    if (!block) return null;
+    const line = block[1]
+      .split(/\r?\n/)
+      .find((row) => row.trim().startsWith(`${FRONTMATTER_ID_KEY}:`));
+    if (!line) return null;
+    const value = line.slice(line.indexOf(":") + 1).trim().replace(/^["']|["']$/g, "");
+    return value || null;
+  }
+
+  async readChronologyId(file) {
+    if (!file) return null;
+    if (this.idCache.has(file.path)) return this.idCache.get(file.path);
+    const cache = this.app.metadataCache.getFileCache(file);
+    let value = cache && cache.frontmatter ? cache.frontmatter[FRONTMATTER_ID_KEY] : null;
+    if (!value) value = this.frontmatterIdFromText(await this.app.vault.cachedRead(file));
+    if (!value) return null;
+    this.idCache.set(file.path, String(value));
+    return String(value);
+  }
+
+  async writeChronologyId(file, id) {
+    if (this.app.fileManager && this.app.fileManager.processFrontMatter) {
+      await this.app.fileManager.processFrontMatter(file, (frontmatter) => {
+        frontmatter[FRONTMATTER_ID_KEY] = id;
+      });
+    } else {
+      const content = await this.app.vault.read(file);
+      await this.app.vault.modify(file, `---\n${FRONTMATTER_ID_KEY}: ${id}\n---\n${content}`);
+    }
+    this.idCache.set(file.path, id);
+  }
+
+  async adoptLegacyData(legacyPath, targetPath) {
+    const adapter = this.app.vault.adapter;
+    if (legacyPath === targetPath) return;
+    if (await adapter.exists(targetPath)) return;
+    if (!(await adapter.exists(legacyPath))) return;
+    await adapter.write(targetPath, await adapter.read(legacyPath));
+    await adapter.remove(legacyPath);
+  }
+
+  async resolveDataPath(sourcePath, options = {}) {
+    const legacyPath = this.getDataPath(sourcePath);
+    const file = sourcePath ? this.app.vault.getAbstractFileByPath(sourcePath) : null;
+    if (!file) return legacyPath;
+    let id = await this.readChronologyId(file);
+    if (!id) {
+      if (!options.create) return legacyPath;
+      id = this.makeChronologyId();
+      await this.writeChronologyId(file, id);
+    }
+    const targetPath = `${DATA_DIR}/${id}.json`;
+    await this.adoptLegacyData(legacyPath, targetPath);
+    return targetPath;
+  }
+
+  liveChronologyIds() {
+    const ids = new Set();
+    for (const file of this.app.vault.getMarkdownFiles()) {
+      const cache = this.app.metadataCache.getFileCache(file);
+      const value = cache && cache.frontmatter ? cache.frontmatter[FRONTMATTER_ID_KEY] : null;
+      if (value) ids.add(String(value));
+    }
+    for (const value of this.idCache.values()) ids.add(String(value));
+    return ids;
   }
 
   async saveSettings() {
@@ -3390,13 +4318,17 @@ module.exports = class EridaChronologyEditorPlugin extends Plugin {
   }
 
   async readState(sourcePath) {
-    const path = this.getDataPath(sourcePath);
+    const path = await this.resolveDataPath(sourcePath);
     const adapter = this.app.vault.adapter;
     if (!(await adapter.exists(path))) return null;
     try {
       const state = JSON.parse(await adapter.read(path));
-      const typesSimplified = migrateRelationTypesV2(state);
-      if (typesSimplified) {
+      const migrated = [
+        migrateRelationTypesV2(state),
+        migrateWarningObjectsV3(state),
+        migrateRegionListV4(state)
+      ].some(Boolean);
+      if (migrated) {
         state.updatedAt = new Date().toISOString();
         await adapter.write(path, JSON.stringify(state, null, 2));
       }
@@ -3408,11 +4340,18 @@ module.exports = class EridaChronologyEditorPlugin extends Plugin {
     }
   }
 
-  async writeState(path, state) {
+  writeState(path, state) {
+    const run = () => this.writeStateNow(path, state);
+    const next = (this.writeChain || Promise.resolve()).then(run, run);
+    this.writeChain = next.catch(() => {});
+    return next;
+  }
+
+  async writeStateNow(path, state) {
     state.sourcePath = path;
     state.exportPath = path;
     state.updatedAt = new Date().toISOString();
-    const dataPath = this.getDataPath(path);
+    const dataPath = await this.resolveDataPath(path, { create: true });
     const dir = dataPath.substring(0, dataPath.lastIndexOf("/"));
     const adapter = this.app.vault.adapter;
     if (dir && !(await adapter.exists(dir))) await adapter.mkdir(dir);
@@ -3420,6 +4359,7 @@ module.exports = class EridaChronologyEditorPlugin extends Plugin {
     this.store.version = 3;
     this.store.lastSourcePath = path;
     await this.saveData(this.store);
+    return dataPath;
   }
 
   getOpenEditor() {
@@ -3442,16 +4382,19 @@ module.exports = class EridaChronologyEditorPlugin extends Plugin {
   }
 
   async cleanupOrphanedData() {
-    const dir = ".chronology";
+    const dir = DATA_DIR;
     const adapter = this.app.vault.adapter;
     if (!(await adapter.exists(dir))) {
       new Notice("Папка данных не найдена.");
       return;
     }
     const listing = await adapter.list(dir);
+    const liveIds = this.liveChronologyIds();
     const orphans = [];
     for (const filePath of listing.files) {
       if (!filePath.endsWith(".json")) continue;
+      const name = filePath.split("/").pop().replace(/\.json$/i, "");
+      if (liveIds.has(name)) continue;
       try {
         const content = JSON.parse(await adapter.read(filePath));
         const src = content.sourcePath || content.exportPath || "";
@@ -3526,6 +4469,17 @@ module.exports = class EridaChronologyEditorPlugin extends Plugin {
   }
 };
 
+class NoteSuggestModal extends FuzzySuggestModal {
+  constructor(app, onChoose) {
+    super(app);
+    this.onChoose = onChoose;
+    this.setPlaceholder("Выберите заметку…");
+  }
+  getItems() { return this.app.vault.getMarkdownFiles(); }
+  getItemText(file) { return file.path; }
+  onChooseItem(file) { this.onChoose(file); }
+}
+
 class RegionGraphModal extends Modal {
   constructor(app, state, plugin, sourcePath, onSave) {
     super(app);
@@ -3533,21 +4487,197 @@ class RegionGraphModal extends Modal {
     this.plugin = plugin;
     this.sourcePath = sourcePath;
     this.onSave = onSave;
+    this.tab = "list";
   }
+
   onOpen() {
     this.modalEl.style.width = "680px";
-    const regionSet = new Set();
-    for (const event of Object.values(this.state.events)) {
-      for (const r of String(event.region || "").split(/[,;]/).map((s) => s.trim()).filter(Boolean)) regionSet.add(r);
-    }
-    const regions = [...regionSet].sort();
     if (!this.state.regionGraph) this.state.regionGraph = {};
     if (!this.state.regionNodePositions) this.state.regionNodePositions = {};
+    if (!Array.isArray(this.state.regions)) this.state.regions = [];
+    syncRegionsFromEvents(this.state);
+    this.contentEl.createEl("h3", { text: "Регионы" });
+    this.tabsEl = this.contentEl.createDiv({ cls: "chronology-region-tabs" });
+    this.bodyEl = this.contentEl.createDiv({ cls: "chronology-region-body" });
+    this.renderTabs();
+    this.renderBody();
+  }
+
+  persist() {
+    return this.plugin.writeState(this.sourcePath, this.state);
+  }
+
+  renderTabs() {
+    this.tabsEl.empty();
+    const tab = (label, key) => {
+      const button = this.tabsEl.createEl("button", {
+        text: label,
+        cls: `chronology-button${this.tab === key ? " is-active" : ""}`
+      });
+      button.setAttr("aria-pressed", String(this.tab === key));
+      button.addEventListener("click", () => {
+        this.tab = key;
+        this.renderTabs();
+        this.renderBody();
+      });
+    };
+    tab("Список", "list");
+    tab("Соседство", "graph");
+  }
+
+  renderBody() {
+    this.bodyEl.empty();
+    if (this.tab === "list") this.renderListTab(this.bodyEl);
+    else this.renderGraphTab(this.bodyEl);
+  }
+
+  sortedRegions() {
+    return [...this.state.regions].sort((a, b) => a.name.localeCompare(b.name, "ru"));
+  }
+
+  renderListTab(host) {
+    const list = host.createDiv({ cls: "chronology-region-list" });
+    const regions = this.sortedRegions();
+    if (regions.length === 0) {
+      list.createEl("p", { text: "Регионов пока нет. Добавьте первый или впишите его в событие." });
+    }
+    for (const region of regions) {
+      const row = list.createDiv({ cls: "chronology-region-row" });
+
+      const chip = row.createDiv({ cls: "chronology-region-chip" });
+      const nameEl = chip.createSpan({ cls: "chronology-region-chip-name", text: region.name });
+      nameEl.setAttr("title", "Нажмите, чтобы переименовать");
+
+      const commitName = async (next) => {
+        const trimmed = String(next || "").trim();
+        if (trimmed === region.name) return false;
+        const error = validateRegionName(this.state, trimmed, region.id);
+        if (error) {
+          new Notice(error);
+          return false;
+        }
+        const touched = renameRegionEverywhere(this.state, region.name, trimmed);
+        await this.persist();
+        new Notice(`Переименовано. Затронуто событий: ${touched}.`);
+        this.renderBody();
+        return true;
+      };
+
+      nameEl.addEventListener("click", () => {
+        const input = document.createElement("input");
+        input.type = "text";
+        input.className = "chronology-region-chip-input";
+        input.value = region.name;
+        nameEl.replaceWith(input);
+        input.focus();
+        input.select();
+        let done = false;
+        const finish = async (save) => {
+          if (done) return;
+          done = true;
+          if (save && await commitName(input.value)) return;
+          this.renderBody();
+        };
+        input.addEventListener("blur", () => finish(true));
+        input.addEventListener("keydown", (keyEvent) => {
+          if (keyEvent.key === "Enter") finish(true);
+          if (keyEvent.key === "Escape") finish(false);
+        });
+      });
+
+      const count = countRegionEvents(this.state, region.name);
+      row.createSpan({ cls: "chronology-region-count", text: count === 1 ? "1 событие" : `${count} событий` });
+
+      const noteWrap = row.createDiv({ cls: "chronology-region-note" });
+      const noteButton = noteWrap.createSpan({
+        cls: `chronology-region-note-link${region.notePath ? " is-linked" : ""}`,
+        text: region.notePath ? region.notePath.split("/").pop().replace(/\.md$/i, "") : "привязать заметку"
+      });
+      const bindNote = () => {
+        new NoteSuggestModal(this.app, async (file) => {
+          region.notePath = file.path;
+          await this.persist();
+          this.renderBody();
+        }).open();
+      };
+      noteButton.setAttr("title", region.notePath || "Привязать заметку");
+      noteButton.addEventListener("click", () => {
+        if (!region.notePath) {
+          bindNote();
+          return;
+        }
+        this.close();
+        this.app.workspace.openLinkText(region.notePath, this.sourcePath || "", false);
+      });
+      if (region.notePath) {
+        const rebind = noteWrap.createSpan({ cls: "chronology-region-rebind", text: "…" });
+        rebind.setAttr("title", "Сменить заметку");
+        rebind.addEventListener("click", bindNote);
+        const clearNote = noteWrap.createSpan({ cls: "chronology-region-unlink", text: "×" });
+        clearNote.setAttr("title", "Отвязать заметку");
+        clearNote.addEventListener("click", async () => {
+          region.notePath = "";
+          await this.persist();
+          this.renderBody();
+        });
+      }
+
+      const remove = chip.createEl("button", { cls: "chronology-region-chip-remove", text: "×" });
+      remove.setAttr("title", "Удалить регион");
+      remove.addEventListener("click", () => {
+        const doRemove = async () => {
+          const touched = removeRegionEverywhere(this.state, region.name);
+          await this.persist();
+          new Notice(`Регион удалён. Затронуто событий: ${touched}.`);
+          this.renderBody();
+        };
+        if (count === 0) {
+          doRemove();
+          return;
+        }
+        new SimpleConfirmModal(
+          this.app,
+          `Удалить регион «${region.name}»?`,
+          `Он стоит в ${count} событиях и будет из них убран, а его связи в соседстве пропадут.`,
+          "Удалить",
+          doRemove
+        ).open();
+      });
+    }
+
+    const actions = host.createDiv({ cls: "chronology-modal-actions" });
+    const add = actions.createEl("button", { cls: "chronology-button", text: "Добавить регион" });
+    add.addEventListener("click", async () => {
+      let name = "Новый регион";
+      let index = 2;
+      while (this.state.regions.some((r) => r.name === name)) {
+        name = `Новый регион ${index}`;
+        index += 1;
+      }
+      this.state.regions.push({ id: makeRegionId(this.state.regions), name, notePath: "" });
+      await this.persist();
+      this.renderBody();
+      for (const nameEl of this.bodyEl.querySelectorAll(".chronology-region-chip-name")) {
+        if (nameEl.textContent === name) {
+          nameEl.click();
+          break;
+        }
+      }
+    });
+    const close = actions.createEl("button", { cls: "chronology-button", text: "Закрыть" });
+    close.addEventListener("click", () => {
+      this.close();
+      this.onSave();
+    });
+  }
+
+  renderGraphTab(host) {
+    const regions = this.sortedRegions().map((region) => region.name);
     const graph = this.state.regionGraph;
     const positions = this.state.regionNodePositions;
 
     const W = 640, H = 460;
-    const cols = Math.ceil(Math.sqrt(regions.length));
+    const cols = Math.max(1, Math.ceil(Math.sqrt(regions.length)));
     for (let i = 0; i < regions.length; i += 1) {
       if (!positions[regions[i]]) {
         positions[regions[i]] = {
@@ -3557,8 +4687,7 @@ class RegionGraphModal extends Modal {
       }
     }
 
-    this.contentEl.createEl("h3", { text: "Соседство регионов" });
-    this.contentEl.createEl("p", { text: "Alt+тяни между регионами = связь. Ctrl+клик по линии = удалить. Тяни узел = переместить." });
+    host.createEl("p", { text: "Alt+тяни между регионами = связь. Ctrl+клик по линии = удалить. Тяни узел = переместить." });
 
     const svgNS = "http://www.w3.org/2000/svg";
     const svgEl = (tag, attrs) => {
@@ -3568,7 +4697,7 @@ class RegionGraphModal extends Modal {
     };
 
     const svg = svgEl("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, style: "border:1px solid var(--background-modifier-border);border-radius:6px;background:var(--background-secondary);cursor:default" });
-    this.contentEl.appendChild(svg);
+    host.appendChild(svg);
 
     const edgeLayer = svgEl("g");
     const nodeLayer = svgEl("g");
@@ -3576,7 +4705,6 @@ class RegionGraphModal extends Modal {
     svg.appendChild(nodeLayer);
 
     let linkLine = null;
-    let linkFrom = null;
 
     const redraw = () => {
       edgeLayer.innerHTML = "";
@@ -3595,6 +4723,7 @@ class RegionGraphModal extends Modal {
             graph[a] = (graph[a] || []).filter((x) => x !== b);
             graph[b] = (graph[b] || []).filter((x) => x !== a);
             redraw();
+            this.persist();
           });
           edgeLayer.appendChild(hit);
         }
@@ -3602,8 +4731,8 @@ class RegionGraphModal extends Modal {
     };
 
     for (const region of regions) {
-      const g = svgEl("g", { transform: `translate(${positions[region].x} ${positions[region].y})`, cursor: "grab" });
-      const eventCount = Object.values(this.state.events).filter((ev) => String(ev.region || "").split(/[,;]/).map((s) => s.trim()).includes(region)).length;
+      const g = svgEl("g", { transform: `translate(${positions[region].x} ${positions[region].y})`, cursor: "grab", "data-region": region });
+      const eventCount = countRegionEvents(this.state, region);
       const r = Math.max(12, Math.min(28, 8 + eventCount * 1.5));
       g.appendChild(svgEl("circle", { cx: 0, cy: 0, r, fill: "var(--background-modifier-border)", stroke: "var(--text-muted)", "stroke-width": 1.5 }));
       const label = svgEl("text", { x: 0, y: r + 14, "text-anchor": "middle", fill: "var(--text-normal)", "font-size": "11px", "font-family": "var(--font-interface)", "pointer-events": "none" });
@@ -3612,14 +4741,15 @@ class RegionGraphModal extends Modal {
 
       let dragging = null;
       let altDrag = false;
+      let moved = false;
       g.addEventListener("pointerdown", (pe) => {
         if (pe.button !== 0) return;
         pe.stopPropagation();
         dragging = pe.pointerId;
         altDrag = pe.altKey;
+        moved = false;
         g.setPointerCapture(dragging);
         if (altDrag) {
-          linkFrom = region;
           linkLine = svgEl("line", { x1: positions[region].x, y1: positions[region].y, x2: positions[region].x, y2: positions[region].y, stroke: "var(--interactive-accent)", "stroke-width": 2, "stroke-dasharray": "4 3" });
           svg.appendChild(linkLine);
         }
@@ -3636,6 +4766,7 @@ class RegionGraphModal extends Modal {
           linkLine.setAttribute("x2", local.x);
           linkLine.setAttribute("y2", local.y);
         } else {
+          moved = true;
           positions[region].x = Math.max(30, Math.min(W - 30, local.x));
           positions[region].y = Math.max(20, Math.min(H - 30, local.y));
           g.setAttribute("transform", `translate(${positions[region].x} ${positions[region].y})`);
@@ -3649,20 +4780,21 @@ class RegionGraphModal extends Modal {
           linkLine.remove();
           linkLine = null;
           const targetEl = document.elementFromPoint(pe.clientX, pe.clientY);
-          const targetG = targetEl ? targetEl.closest("g[cursor]") : null;
-          if (targetG) {
-            for (const r2 of regions) {
-              if (r2 !== region && positions[r2] && targetG.getAttribute("transform").includes(`${positions[r2].x} ${positions[r2].y}`)) {
-                if (!graph[region]) graph[region] = [];
-                if (!graph[r2]) graph[r2] = [];
-                if (!graph[region].includes(r2)) { graph[region].push(r2); graph[r2].push(region); }
-                redraw();
-                break;
-              }
+          const targetG = targetEl ? targetEl.closest("g[data-region]") : null;
+          const target = targetG ? targetG.getAttribute("data-region") : null;
+          if (target && target !== region && positions[target]) {
+            if (!graph[region]) graph[region] = [];
+            if (!graph[target]) graph[target] = [];
+            if (!graph[region].includes(target)) {
+              graph[region].push(target);
+              graph[target].push(region);
             }
+            redraw();
+            this.persist();
           }
           altDrag = false;
-          linkFrom = null;
+        } else if (moved) {
+          this.persist();
         }
         dragging = null;
       };
@@ -3672,18 +4804,18 @@ class RegionGraphModal extends Modal {
     }
     redraw();
 
-    const actions = this.contentEl.createDiv({ cls: "chronology-modal-actions" });
-    actions.createEl("button", { text: "Сбросить", cls: "chronology-button" }).addEventListener("click", () => {
+    const actions = host.createDiv({ cls: "chronology-modal-actions" });
+    actions.createEl("button", { text: "Сбросить связи", cls: "chronology-button" }).addEventListener("click", async () => {
       this.state.regionGraph = {};
-      for (const k of Object.keys(graph)) delete graph[k];
-      redraw();
+      await this.persist();
+      this.renderBody();
     });
-    actions.createEl("button", { text: "Сохранить", cls: "chronology-button" }).addEventListener("click", () => {
-      this.plugin.writeState(this.sourcePath, this.state);
+    actions.createEl("button", { text: "Закрыть", cls: "chronology-button" }).addEventListener("click", () => {
       this.close();
       this.onSave();
     });
   }
+
   onClose() { this.contentEl.empty(); }
 }
 
@@ -3711,8 +4843,13 @@ class CalendarEditorModal extends Modal {
       });
       this.renderList();
     });
-    actions.createEl("button", { text: "Сохранить", cls: "chronology-button" }).addEventListener("click", () => {
-      this.plugin.writeState(this.sourcePath, this.state);
+    actions.createEl("button", { text: "Сохранить", cls: "chronology-button" }).addEventListener("click", async () => {
+      const problems = this.state.calendars.flatMap(eraOrderProblems);
+      if (problems.length > 0) {
+        new Notice(`Эры идут не по возрастанию, сохранение отменено.\n${problems.join("\n")}`);
+        return;
+      }
+      await this.plugin.writeState(this.sourcePath, this.state);
       this.close();
       this.onSave();
     });
@@ -3763,7 +4900,40 @@ class CalendarEditorModal extends Modal {
       card.createEl("div", { text: "Прямые эры", cls: "chronology-calendar-section-label" });
       for (let ei = 0; ei < (cal.forwardEras || []).length; ei += 1) {
         const era = cal.forwardEras[ei];
-        const eRow = card.createDiv({ cls: "chronology-calendar-era-row" });
+        const next = cal.forwardEras[ei + 1];
+        const span = next ? (next.startYear || 0) - (era.startYear || 0) : null;
+        const broken = span !== null && span <= 0;
+        const eRow = card.createDiv({ cls: `chronology-calendar-era-row${broken ? " is-conflict" : ""}` });
+        const handle = eRow.createSpan({ cls: "chronology-drag-handle chronology-era-drag", text: "⠿" });
+        handle.setAttr("draggable", "true");
+        handle.setAttr("title", "Перетащить эру");
+        handle.addEventListener("dragstart", (dragEvent) => {
+          this.dragEra = { calendarId: cal.id, index: ei };
+          dragEvent.dataTransfer.effectAllowed = "move";
+          dragEvent.dataTransfer.setData("text/plain", String(ei));
+          eRow.addClass("is-dragging-row");
+        });
+        handle.addEventListener("dragend", () => {
+          eRow.removeClass("is-dragging-row");
+          this.dragEra = null;
+        });
+        eRow.addEventListener("dragover", (dragEvent) => {
+          if (!this.dragEra || this.dragEra.calendarId !== cal.id) return;
+          dragEvent.preventDefault();
+          eRow.addClass("is-drop-target");
+        });
+        eRow.addEventListener("dragleave", () => eRow.removeClass("is-drop-target"));
+        eRow.addEventListener("drop", (dropEvent) => {
+          dropEvent.preventDefault();
+          eRow.removeClass("is-drop-target");
+          if (!this.dragEra || this.dragEra.calendarId !== cal.id) return;
+          const from = this.dragEra.index;
+          this.dragEra = null;
+          if (from === ei) return;
+          const [moved] = cal.forwardEras.splice(from, 1);
+          cal.forwardEras.splice(ei, 0, moved);
+          this.renderList();
+        });
         const eName = eRow.createEl("input", { type: "text", cls: "chronology-cell-input", value: era.name || "" });
         eName.placeholder = "Название";
         eName.addEventListener("input", () => { era.name = eName.value; });
@@ -3775,6 +4945,9 @@ class CalendarEditorModal extends Modal {
         eStart.placeholder = "Начало";
         eStart.style.width = "80px";
         eStart.addEventListener("input", () => { era.startYear = parseInt(eStart.value, 10) || 0; });
+        eStart.addEventListener("blur", () => this.renderList());
+        const lengthEl = eRow.createSpan({ cls: `chronology-era-length${broken ? " is-conflict" : ""}` });
+        if (span !== null) lengthEl.setText(broken ? "конфликт дат" : `${span} ${yearsWord(span)}`);
         eRow.createEl("button", { text: "×", cls: "chronology-editor-remove" }).addEventListener("click", () => {
           cal.forwardEras.splice(ei, 1);
           this.renderList();
@@ -3860,6 +5033,17 @@ class ChronologySettingsTab extends PluginSettingTab {
         });
       });
     };
+    new Setting(containerEl)
+      .setName("Сжимать пустые промежутки длиннее, лет")
+      .setDesc("Годы без событий свыше этого числа заменяются разломом с подписью. 0 — не сжимать.")
+      .addText((text) => {
+        text.setValue(String(this.plugin.settings.graphGapYears ?? 100)).onChange(async (value) => {
+          const parsed = parseInt(value, 10);
+          this.plugin.settings.graphGapYears = Number.isFinite(parsed) && parsed >= 0 ? parsed : 100;
+          await this.plugin.saveSettings();
+        });
+      });
+
     colField("Дата", "columnDate");
     colField("Регион", "columnRegion");
     colField("Событие", "columnEvent");

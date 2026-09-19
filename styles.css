@@ -255,16 +255,21 @@ input.chronology-cell-input {
 
 .chronology-graph-viewport {
   background-color: var(--background-primary);
-  background-image:
-    linear-gradient(var(--background-modifier-border) 1px, transparent 1px),
-    linear-gradient(90deg, var(--background-modifier-border) 1px, transparent 1px);
-  background-size: 28px 28px;
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
   position: relative;
   cursor: grab;
   user-select: none;
+}
+
+.chronology-graph-svg {
+  background-color: var(--background-primary);
+  background-image:
+    linear-gradient(var(--background-modifier-border) 1px, transparent 1px),
+    linear-gradient(90deg, var(--background-modifier-border) 1px, transparent 1px);
+  background-size: 28px 28px;
+  box-shadow: 0 0 0 1px var(--background-modifier-border);
 }
 
 .chronology-graph-viewport.is-connecting {
@@ -1457,6 +1462,403 @@ textarea.chronology-editor-panel-input {
   font-weight: var(--font-semibold);
   opacity: 0.7;
   pointer-events: none;
+}
+
+.chronology-import-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 12px;
+  font-size: 13px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  border-left: 3px solid var(--text-warning);
+  background: var(--background-secondary);
+}
+
+.chronology-import-bar-text {
+  flex: 1 1 320px;
+  min-width: 240px;
+  color: var(--text-normal);
+}
+
+.chronology-region-tabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.chronology-region-list {
+  max-height: 420px;
+  overflow-y: auto;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+}
+
+.chronology-region-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.chronology-region-row:last-child {
+  border-bottom: none;
+}
+
+.chronology-region-chip {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 30px;
+  padding: 0 4px 0 14px;
+  border-radius: 15px;
+  background: var(--background-modifier-hover);
+  max-width: 280px;
+}
+
+.chronology-region-chip-name {
+  font-size: 14px;
+  line-height: 30px;
+  color: var(--text-normal);
+  cursor: text;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chronology-region-chip-input {
+  width: 180px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-bottom: 1px solid var(--interactive-accent);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  font-size: 14px;
+  color: var(--text-normal);
+}
+
+.chronology-region-chip-input:focus {
+  box-shadow: none;
+  border-bottom-color: var(--interactive-accent);
+}
+
+.chronology-region-chip-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none !important;
+  border-radius: 50%;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: var(--text-muted);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.chronology-region-chip-remove:hover {
+  background: var(--background-modifier-error) !important;
+  color: var(--text-on-accent);
+}
+
+.chronology-region-count {
+  flex: 0 0 auto;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+.chronology-region-note {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  min-width: 0;
+}
+
+.chronology-region-note .chronology-text-action {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.chronology-region-note-link {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--text-faint);
+  cursor: pointer;
+}
+
+.chronology-region-note-link.is-linked {
+  color: var(--text-accent);
+}
+
+.chronology-region-note-link:hover {
+  text-decoration: underline;
+}
+
+.chronology-region-chip.is-small.is-linked .chronology-region-chip-name {
+  color: var(--text-accent);
+  cursor: pointer;
+}
+
+.chronology-region-chip.is-small.is-linked .chronology-region-chip-name:hover {
+  text-decoration: underline;
+}
+
+.chronology-region-rebind {
+  color: var(--text-faint);
+  font-size: 13px;
+  cursor: pointer;
+  padding: 0 2px;
+}
+
+.chronology-region-rebind:hover {
+  color: var(--text-normal);
+}
+
+.chronology-region-unlink {
+  color: var(--text-faint);
+  font-size: 13px;
+  cursor: pointer;
+  padding: 0 2px;
+}
+
+.chronology-region-unlink:hover {
+  color: var(--text-error);
+}
+
+.chronology-region-cell {
+  padding: 0;
+}
+
+.chronology-region-cell-wrap {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-height: 42px;
+  padding: 6px 8px;
+}
+
+.chronology-region-cell-panel .chronology-region-cell-wrap {
+  min-height: 34px;
+  padding: 5px 0;
+}
+
+.chronology-editor-short-textarea {
+  border: 1px solid var(--background-modifier-border) !important;
+  border-radius: 6px;
+  background: var(--background-primary);
+  padding: 6px 8px;
+}
+
+.chronology-region-chip.is-small {
+  height: 22px;
+  padding: 0 2px 0 10px;
+  border-radius: 11px;
+  gap: 0;
+  max-width: 100%;
+}
+
+.chronology-region-chip.is-small .chronology-region-chip-name {
+  font-size: 12px;
+  line-height: 22px;
+}
+
+.chronology-region-chip.is-small .chronology-region-chip-remove {
+  width: 18px;
+  height: 18px;
+  font-size: 13px;
+  opacity: 0;
+}
+
+.chronology-region-chip.is-small:hover .chronology-region-chip-remove {
+  opacity: 1;
+}
+
+.chronology-region-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 11px;
+  color: var(--text-faint);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.chronology-region-add:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.chronology-region-picker {
+  position: absolute;
+  top: calc(100% - 2px);
+  left: 0;
+  z-index: 30;
+  width: 220px;
+  padding: 6px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  background: var(--background-primary);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
+}
+
+.chronology-region-picker-input {
+  width: 100%;
+  height: 26px;
+  font-size: 13px;
+}
+
+.chronology-region-picker-list {
+  max-height: 180px;
+  overflow-y: auto;
+  margin-top: 4px;
+}
+
+.chronology-region-picker-item {
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.chronology-region-picker-item:hover {
+  background: var(--background-modifier-hover);
+}
+
+.chronology-region-picker-empty {
+  padding: 4px 8px;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+.chronology-region-picker-footer {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.chronology-region-picker-add {
+  display: block;
+  padding: 4px 8px;
+  color: var(--text-accent);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.chronology-region-picker-add:hover {
+  text-decoration: underline;
+}
+
+.chronology-era-drag {
+  font-size: 14px;
+  flex-shrink: 0;
+}
+
+.chronology-era-length {
+  flex-shrink: 0;
+  min-width: 74px;
+  color: var(--text-faint);
+  font-size: 12px;
+  text-align: right;
+}
+
+.chronology-era-length.is-conflict {
+  color: var(--text-error);
+}
+
+.chronology-calendar-era-row.is-conflict {
+  box-shadow: inset 2px 0 0 var(--text-error);
+}
+
+.chronology-calendar-era-row.is-drop-target {
+  outline: 1px dashed var(--interactive-accent);
+  outline-offset: 2px;
+}
+
+.chronology-calendar-era-row.is-dragging-row {
+  opacity: 0.5;
+}
+
+.chronology-copy-bar {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  font-size: 13px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+}
+
+.chronology-copy-bar.is-visible {
+  display: flex;
+}
+
+.chronology-copy-bar-text {
+  flex: 1 1 auto;
+  color: var(--text-normal);
+}
+
+.chronology-structure-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 32px;
+}
+
+.chronology-select-th {
+  text-align: center;
+}
+
+.chronology-copy-checkbox {
+  margin: 0;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.chronology-grid tr.is-copy-selected td {
+  background: var(--background-modifier-hover);
+}
+
+.chronology-graph-gap {
+  fill: var(--background-modifier-border);
+  opacity: 0.12;
+}
+
+.chronology-graph-gap-edge {
+  stroke: var(--background-modifier-border);
+  stroke-width: 1;
+  stroke-dasharray: 6 6;
+}
+
+.chronology-graph-gap-label {
+  fill: var(--text-faint);
+  font-size: 10px;
+  letter-spacing: 0.4px;
+  font-family: var(--font-interface);
+}
+
+.chronology-time-axis.is-gap {
+  stroke: var(--text-faint);
+  stroke-dasharray: 2 3;
 }
 
 @media (max-width: 900px) {
