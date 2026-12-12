@@ -1,9 +1,9 @@
 {
   "id": "fritzmylo-chronology",
   "name": "FritzMylo's Chronology",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "minAppVersion": "1.5.0",
-  "description": "Chronology editor with table and graph views: events, causal links, nested processes, region clustering, Markdown publishing.",
+  "description": "Chronology editor for worldbuilding: an events table and a chronologist's board with a time axis, lanes by any tag, nested periods and typed links. The Markdown table stays the source.",
   "author": "FritzMylo",
   "isDesktopOnly": true
 }
