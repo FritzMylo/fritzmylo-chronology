@@ -3577,7 +3577,7 @@ var TagGroupsModal = class extends import_obsidian7.Modal {
     });
     const cols = this.view.plugin.getColumns();
     const head = root.createDiv({ cls: "chronology-tag-group-row is-head" });
-    for (const text of ["", "\u0433\u0440\u0443\u043F\u043F\u0430", "\u043D\u0435\u0441\u043A\u043E\u043B\u044C\u043A\u043E \u0437\u043D\u0430\u0447\u0435\u043D\u0438\u0439", "\u0432 \u0433\u0440\u0430\u0444\u0435", "\u0437\u0430\u043F\u043E\u043B\u043D\u0435\u043D\u043E", ""]) head.createSpan({ text });
+    for (const text of ["", "\u0433\u0440\u0443\u043F\u043F\u0430", "\u043D\u0435\u0441\u043A\u043E\u043B\u044C\u043A\u043E \u0437\u043D\u0430\u0447\u0435\u043D\u0438\u0439", "\u0437\u0430\u043F\u043E\u043B\u043D\u0435\u043D\u043E", ""]) head.createSpan({ text });
     const groups = this.state.tagGroups || [];
     groups.forEach((group, index) => this.renderGroupRow(root, group, index, groups.length, cols));
     const addRow = root.createDiv({ cls: "chronology-tag-group-add" });
@@ -3632,14 +3632,6 @@ var TagGroupsModal = class extends import_obsidian7.Modal {
     multi.value = group.mainFirst ? "main" : "equal";
     multi.addEventListener("change", async () => {
       group.mainFirst = multi.value === "main";
-      await this.changed();
-    });
-    const graph = row.createEl("select");
-    graph.createEl("option", { value: "ring", text: "\u043A\u043E\u043B\u044C\u0446\u043E \u0432 \u0434\u0440\u0443\u0433\u0438\u0445" });
-    graph.createEl("option", { value: "copy", text: "\u043A\u043E\u043F\u0438\u044F \u0432 \u043A\u0430\u0436\u0434\u043E\u0439" });
-    graph.value = group.graphMode === "ring" ? "ring" : "copy";
-    graph.addEventListener("change", async () => {
-      group.graphMode = graph.value;
       await this.changed();
     });
     const filled = this.filledCount(group.name);
@@ -4079,8 +4071,9 @@ var BoardGraph = class {
   yearText(t) {
     return formatYear(Math.floor(t), this.state.calendars, this.state.activeCalendar, this.structure);
   }
+  // dates on the board read in the active calendar, like the ruler, the table and the panel
   dateText(e) {
-    return e.source.date || "";
+    return formatDateDisplay(e.source.date, this.state.calendars, this.state.activeCalendar, this.structure) || e.source.date || "";
   }
   // periods a record lies in, outermost first: drawn as stripes on the card's left edge
   periodChain(e) {
@@ -4509,7 +4502,7 @@ var BoardGraph = class {
         const pill = span(el, "chronology-board-mark-pill");
         const sign = () => span(pill, "chronology-board-mark-sign", markSign(m.type, m.outgoing, left));
         if (!left) sign();
-        const year = this.dateText(m.other).split(/[-–]/)[0];
+        const year = this.dateText(m.other).split(/[-–—]/)[0].trim();
         if (mode === "year") span(pill, "chronology-board-mark-year", year);
         else if (mode === "name") {
           span(pill, "chronology-board-mark-name", m.other.t);
@@ -4557,7 +4550,11 @@ var BoardGraph = class {
   }
   decorate() {
     const sel = this.view.selectedId ? this.model.byId.get(this.view.selectedId) : null;
-    const near = sel && !isPeriodRecord(sel.source) ? /* @__PURE__ */ new Set([sel.id, ...sel.causes.map((c) => c.id), ...sel.effects.map((c) => c.id)]) : null;
+    let near = null;
+    if (sel && !isPeriodRecord(sel.source)) {
+      near = /* @__PURE__ */ new Set([sel.id, ...(sel.source.relations || []).map((r) => r.to)]);
+      for (const e of this.model.events) if ((e.source.relations || []).some((r) => r.to === sel.id)) near.add(e.id);
+    }
     const period = this.selPeriod;
     for (const [id, card] of this.cardEl) {
       const e = this.model.byId.get(id);
@@ -4933,7 +4930,7 @@ var BoardGraph = class {
     };
     const short = (t) => t.length > 42 ? `${t.slice(0, 41)}\u2026` : t;
     const fill = (target) => {
-      for (const c of near) target.addItem((item) => item.setTitle(`${this.dateText(c).split(/[-–]/)[0]} \xB7 ${short(c.t)}`).onClick(() => link(c.id)));
+      for (const c of near) target.addItem((item) => item.setTitle(`${this.dateText(c).split(/[-–—]/)[0].trim()} \xB7 ${short(c.t)}`).onClick(() => link(c.id)));
       if (near.length) target.addSeparator && target.addSeparator();
       target.addItem((item) => item.setTitle("\u0414\u0440\u0443\u0433\u043E\u0435 \u0441\u043E\u0431\u044B\u0442\u0438\u0435\u2026").setIcon("search").onClick(() => {
         const choices = this.state.order.map((id) => this.state.events[id]).filter((r) => r && r.id !== e.id && !linked.has(r.id));
@@ -5195,7 +5192,10 @@ var ChronologyEditorView = class extends import_obsidian10.ItemView {
     else this.renderEmpty();
   }
   async onClose() {
-    this.stopGraphSimulation();
+    if (this.boardGraph) {
+      this.boardGraph.destroy();
+      this.boardGraph = null;
+    }
     if (this.dirty) await this.save({ onConflict: "keep-note" });
   }
   async loadSource() {
@@ -5682,8 +5682,9 @@ var ChronologyEditorView = class extends import_obsidian10.ItemView {
           action("\u0434\u0430\u0442\u0430\u2026", "\u041E\u0442\u043A\u0440\u044B\u0442\u044C \u0434\u0430\u0442\u0443 \u044D\u0442\u043E\u0433\u043E \u0441\u043E\u0431\u044B\u0442\u0438\u044F", () => this.openDateEditor(ev));
         } else if (code === "formal.cause-after-effect") {
           const quoted = /«([^»]+)»/.exec(warningText(message));
-          const target = quoted ? (ev.relations || []).find((r) => r.type === "leads" && this.state.events[r.to] && this.state.events[r.to].title === quoted[1]) : null;
-          if (target) action("\u0443\u0431\u0440\u0430\u0442\u044C \u043D\u0438\u0442\u044C", "\u0423\u0434\u0430\u043B\u0438\u0442\u044C \u043D\u0438\u0442\u044C \xAB\u0432\u0435\u0434\u0451\u0442 \u043A\xBB \u043A \u044D\u0442\u043E\u043C\u0443 \u0441\u043B\u0435\u0434\u0441\u0442\u0432\u0438\u044E", () => {
+          const ordered = new Set(threadTypes(this.state).filter((t) => t.order).map((t) => t.id));
+          const target = quoted ? (ev.relations || []).find((r) => ordered.has(r.type) && this.state.events[r.to] && this.state.events[r.to].title === quoted[1]) : null;
+          if (target) action("\u0443\u0431\u0440\u0430\u0442\u044C \u043D\u0438\u0442\u044C", `\u0423\u0434\u0430\u043B\u0438\u0442\u044C \u043D\u0438\u0442\u044C \xAB${threadType(this.state, target.type).name.toLowerCase()}\xBB \u043A \u044D\u0442\u043E\u043C\u0443 \u0441\u043B\u0435\u0434\u0441\u0442\u0432\u0438\u044E`, () => {
             ev.relations = ev.relations.filter((r) => r !== target);
             recheck();
           });
@@ -6637,10 +6638,12 @@ var ChronologyEditorView = class extends import_obsidian10.ItemView {
   addEvent(kind = "event") {
     const existing = new Set(Object.keys(this.state.events));
     const generated = makeId(existing, existing.size + 1);
+    const near = this.selectedEvent() ? parseInterval(this.selectedEvent().date, structureOf(this.state)) : null;
+    const year = near && Number.isFinite(near.start) ? Math.max(1, Math.floor(near.start)) : 1;
     const event = {
       id: generated.id,
       line: -1,
-      date: "0000",
+      date: String(year),
       region: "",
       title: kind === "period" ? "\u041D\u043E\u0432\u044B\u0439 \u043F\u0435\u0440\u0438\u043E\u0434" : "\u041D\u043E\u0432\u043E\u0435 \u0441\u043E\u0431\u044B\u0442\u0438\u0435",
       description: "",
@@ -6651,6 +6654,7 @@ var ChronologyEditorView = class extends import_obsidian10.ItemView {
     if (kind === "period") event.kind = "period";
     this.state.events[event.id] = event;
     this.state.order.push(event.id);
+    this.sortOrderByDate();
     this.selectedId = event.id;
     if (this.displayMode === "graph") this.graphEditorOpen = true;
     this.setDirty(true);
@@ -6672,15 +6676,15 @@ var ChronologyEditorView = class extends import_obsidian10.ItemView {
       if (candidate.id === id) continue;
       if (candidate.parentId === id) {
         candidate.parentId = parentId;
-        addWarning(this.state, candidate.id, `\u0423\u0434\u0430\u043B\u0435\u043D\u043E \u0442\u043E, \u0432\u043E \u0447\u0442\u043E \u0432\u0445\u043E\u0434\u0438\u043B\u043E \u0441\u043E\u0431\u044B\u0442\u0438\u0435: ${event.title}`);
+        addWarning(this.state, candidate.id, "impact.parent-deleted", `\u0423\u0434\u0430\u043B\u0435\u043D\u043E \u0442\u043E, \u0432\u043E \u0447\u0442\u043E \u0432\u0445\u043E\u0434\u0438\u043B\u043E \u0441\u043E\u0431\u044B\u0442\u0438\u0435: ${event.title}`);
       }
       const hadRelation = (candidate.relations || []).some((relation) => relation.to === id);
       if (hadRelation) {
         candidate.relations = candidate.relations.filter((relation) => relation.to !== id);
-        addWarning(this.state, candidate.id, `\u0423\u0434\u0430\u043B\u0435\u043D\u043E \u0441\u0432\u044F\u0437\u0430\u043D\u043D\u043E\u0435 \u0441\u043E\u0431\u044B\u0442\u0438\u0435: ${event.title}`);
+        addWarning(this.state, candidate.id, "impact.relation-deleted", `\u0423\u0434\u0430\u043B\u0435\u043D\u043E \u0441\u0432\u044F\u0437\u0430\u043D\u043D\u043E\u0435 \u0441\u043E\u0431\u044B\u0442\u0438\u0435: ${event.title}`);
       }
     }
-    if (parentId) addWarning(this.state, parentId, `\u0423\u0434\u0430\u043B\u0435\u043D\u043E \u0432\u043B\u043E\u0436\u0435\u043D\u043D\u043E\u0435 \u0441\u043E\u0431\u044B\u0442\u0438\u0435: ${event.title}`);
+    if (parentId) addWarning(this.state, parentId, "impact.child-deleted", `\u0423\u0434\u0430\u043B\u0435\u043D\u043E \u0432\u043B\u043E\u0436\u0435\u043D\u043D\u043E\u0435 \u0441\u043E\u0431\u044B\u0442\u0438\u0435: ${event.title}`);
     delete this.state.events[id];
     delete this.state.warnings[id];
     this.state.order = this.state.order.filter((candidate) => candidate !== id);
@@ -7130,7 +7134,7 @@ ${content}`);
         CHRONOLOGY_BLOCK_START,
         `| ${col.date} | ${col.region} | ${col.event} | ${col.description} |`,
         "| --- | --- | --- | --- |",
-        `| 0 |  | \u041D\u043E\u0432\u043E\u0435 \u0441\u043E\u0431\u044B\u0442\u0438\u0435 |  |`,
+        `| 1 |  | \u041D\u043E\u0432\u043E\u0435 \u0441\u043E\u0431\u044B\u0442\u0438\u0435 |  |`,
         CHRONOLOGY_BLOCK_END,
         ""
       ].join("\n");

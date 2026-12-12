@@ -1260,7 +1260,7 @@ input.chronology-cell-input {
 .chronology-tag-groups-hint { color: var(--text-muted); font-size: var(--font-ui-small); }
 .chronology-tag-group-row {
   display: grid;
-  grid-template-columns: 32px minmax(140px, 1fr) 150px 150px 150px 84px;
+  grid-template-columns: 32px minmax(140px, 1fr) 150px 150px 84px;
   gap: 8px;
   align-items: center;
   padding: 6px 0;
